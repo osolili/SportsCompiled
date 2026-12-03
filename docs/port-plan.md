@@ -96,8 +96,8 @@ translation-only build graph grouped them into **72** shards. These outputs
 have not been compiled or run. The counts don't prove complete call coverage
 or a working game. Generated C++ and the data initializer are kept local.
 
-Run `python3 -m unittest discover -s tests` for the converter and publication
-checks; these tests use no game data. If running WiiCompiled's upstream suite,
+Run `python3 -m unittest discover -s tests` for the converter tests, which
+use no game data. If running WiiCompiled's upstream suite,
 use a checkout whose absolute path does not contain `third_party`: one
 Mario Kart Wii test excludes every source file below a directory of that name.
 

@@ -12,16 +12,15 @@ SportsCompiled sits next to [Wiicompiled](https://github.com/patchzyy/Wiicompile
 
 This repository holds our scripts, patches, docs, and project config. It does not hold copies of upstream projects. Candidate versions and references are recorded in [deps.lock](deps.lock). Checkouts belong in ignored `third_party/`; changes to those tools belong in `patches/`.
 
-The disc image stays in a folder outside this repository. `work/` is ignored and holds extracts and generated translation output. See [publishing safely](docs/publication.md) before committing or pushing.
+The disc image stays in a folder outside this repository. `work/` is ignored and holds extracts and generated translation output.
 
 ## Layout
 
 ```
-AGENT.md                 operating notes, including the original brief
+AGENT.md                 technical project notes
 README.md                this file
 STATUS.md                where the work stands
 deps.lock                pinned build candidates and research references
-.githooks/               opt-in local publication checks
 patches/                 our diffs against upstream tools
 scripts/                 setup, extract, and build
 projects/wii-sports/     translator config that contains no game bytes
