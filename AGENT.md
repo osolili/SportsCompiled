@@ -11,7 +11,7 @@ Start by researching what open-source Wii static recompilation and Wii Sports to
 Git and GitHub:
 
 - Keep a strict `.gitignore` so copyrighted game files (ISOs, WBFS, DOLs, extracted assets) and local secrets are never committed.
-- Commit and push progress to the configured GitHub remote.
+- Review the staged diff, then commit with `TZ=UTC` and push progress to the configured GitHub remote.
 - Never add `Co-Authored-By` trailers, agent or AI names, or tool emails to git commits. Use only this repository's local git author config. Keep agent attribution and context in markdown, in this file.
 
 ## Decisions
@@ -22,7 +22,7 @@ Git and GitHub:
 - The disc image lives outside the git root. `.gitignore` also rejects disc images, DOLs, extracted assets, `third_party/`, `work/`, build output, and secrets, in case a copy is placed inside the tree.
 - Upstream projects are not copied into this repository. Setup, when written, clones them at pinned commits into gitignored `third_party/`. Pins go in `deps.lock`. Changes we write against those tools go in `patches/`. A separate fork is only for a large change we have to maintain ourselves.
 - Generated translation output and extracted game files stay in `work/` and are not committed.
-- GitHub Pages, wikis, discussions, projects, and Actions stay off until something here needs them. Secret scanning and push protection stay on, so a secret or a dumped game file is harder to push by mistake.
+- GitHub Pages, wikis, discussions, projects, and Actions stay off until something here needs them. Secret scanning and push protection stay on for supported credentials. Local [publication checks](docs/publication.md) help catch accidental additions of game data; GitHub secret scanning does not check for game data.
 
 ## What a push sends
 

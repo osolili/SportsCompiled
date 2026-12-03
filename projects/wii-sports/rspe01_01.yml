@@ -1,0 +1,30 @@
+schema_version: 1
+workspace_root: ../..
+
+project:
+  id: wii-sports-rspe01-01
+  display_name: Wii Sports (USA Rev 1)
+
+memory:
+  base: 0x80000000
+  size: 0x01800000
+  sda_base: 0x804C5380   # r13, set by __init_registers
+  sda2_base: 0x804C7A20  # r2, set by __init_registers
+
+inputs:
+  dol:
+    path: work/rspe01_01/main.dol
+    sha256: dd68fe55d6c3d558ecb5a648457ca050dda9c1f6e403c02626017c729a575354
+
+translation:
+  allow_unsupported_instructions: false
+
+runtime:
+  native_abi_directories: []
+
+output:
+  root: work/rspe01_01/generated
+  functions: functions
+  runtime_config: RuntimeConfig.h
+  data_initializer: data_sections_init.cpp
+  base_manifest: base/base_manifest.json

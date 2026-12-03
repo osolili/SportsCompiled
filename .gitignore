@@ -1,36 +1,37 @@
 # Copyrighted game data. Never commit a dump, an executable taken from a
 # disc, or files extracted from one. The real dump lives outside this
 # repository. These rules are the second line if a copy lands in the tree.
-*.iso
-*.wbfs
-*.gcm
-*.rvz
-*.wia
-*.ciso
-*.gcz
-*.nfs
-*.tgc
-*.dol
-*.rel
-*.wad
-*.rarc
-*.arc
-*.szs
-*.u8
-*.breff
-*.breft
-*.brres
-*.brsar
-*.brstm
-*.thp
-*.bnr
-*.tpl
-*.ast
-*.aw
-*.dsp
-*.hps
-*.afc
-*.strm
+*.[iI][sS][oO]
+*.[wW][bB][fF][sS]
+*.[wW][bB][fF][0-9]
+*.[gG][cC][mM]
+*.[rR][vV][zZ]
+*.[wW][iI][aA]
+*.[cC][iI][sS][oO]
+*.[gG][cC][zZ]
+*.[nN][fF][sS]
+*.[tT][gG][cC]
+*.[dD][oO][lL]
+*.[rR][eE][lL]
+*.[wW][aA][dD]
+*.[rR][aA][rR][cC]
+*.[aA][rR][cC]
+*.[sS][zZ][sS]
+*.[uU]8
+*.[bB][rR][eE][fF][fF]
+*.[bB][rR][eE][fF][tT]
+*.[bB][rR][rR][eE][sS]
+*.[bB][rR][sS][aA][rR]
+*.[bB][rR][sS][tT][mM]
+*.[tT][hH][pP]
+*.[bB][nN][rR]
+*.[tT][pP][lL]
+*.[aA][sS][tT]
+*.[aA][wW]
+*.[dD][sS][pP]
+*.[hH][pP][sS]
+*.[aA][fF][cC]
+*.[sS][tT][rR][mM]
 
 # Local-only trees. Upstream checkouts and anything produced by running
 # tools against a disc stay here and stay untracked.
@@ -43,6 +44,8 @@
 /out/
 /build/
 /build-*/
+/generated/
+/local/
 
 # Build output
 *.o
@@ -61,13 +64,16 @@
 /cmake-build-*/
 
 # Secrets and machine config
-.env
-.env.*
+.[eE][nN][vV]
+.[eE][nN][vV].*
 !.env.example
-*.pem
-*.key
-*.p12
-*.pfx
+*.[pP][eE][mM]
+*.[kK][eE][yY]
+*.[pP]12
+*.[pP][fF][xX]
+.netrc
+.npmrc
+.pypirc
 id_rsa
 id_rsa.*
 id_ed25519
@@ -94,3 +100,5 @@ Thumbs.db
 .vscode/
 .idea/
 *.code-workspace
+__pycache__/
+*.py[cod]

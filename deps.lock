@@ -1,23 +1,26 @@
-# Pinned upstream commits. Setup will clone these into third_party/.
-# Nothing is pinned yet. Research has not started.
-# Do not copy these source trees into this repository.
+# Candidate build inputs and research references. Do not copy their trees
+# into this repository. Only the dtk release has been exercised so far.
 
 [wiicompiled]
 url = https://github.com/patchzyy/Wiicompiled
-commit =
+commit = 6b06f7303ae63a4d74c61e33a018f71ecd9dcf56
 
+# Reference only; its runtime addresses target Wii Sports Resort.
 [resortcompiled]
 url = https://github.com/redluigi323/ResortCompiled
-commit =
+commit = 604878918c5384cbc0b3928c6bc58877ff3c3128
 
 [ogws]
 url = https://github.com/doldecomp/ogws
-commit =
+commit = e5a4d369011062fe243aa63f6c2e2853854c395d
 
+# Use WiiCompiled's matching graphics submodule, not the upstream fork point.
 [aurora]
-url = https://github.com/encounter/aurora
-commit =
+url = https://github.com/patchzyy/aurora-wiicompiled
+commit = 26cfa9cd8addd178184c361d19d6d5f3ce768907
 
 [decomp-toolkit]
 url = https://github.com/encounter/decomp-toolkit
-commit =
+commit = 3eb731496df4166bd26a0fe7979645f9262757ba
+release = v1.9.1
+linux_x86_64_sha256 = a8e4114589f206f5aec3ef4ae312ced3577357f8d7fb76b9eb0678694fd87d38
