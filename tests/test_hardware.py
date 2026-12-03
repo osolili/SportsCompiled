@@ -8,12 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "runtime"
-CPP_TEST = Path(__file__).resolve().parent / "test_processor_interface.cpp"
-SOURCES = [
-    CPP_TEST,
-    RUNTIME / "hw" / "processor_interface.cpp",
-    RUNTIME / "hw" / "interrupt_controllers.cpp",
-]
+TESTS_DIR = Path(__file__).resolve().parent
 
 
 def find_cxx():
@@ -40,14 +35,14 @@ def find_cxx():
     return None
 
 
-class ProcessorInterfaceTests(unittest.TestCase):
-    def test_processor_interface_and_interrupt_controllers(self):
+class HardwareTests(unittest.TestCase):
+    def run_cpp_test(self, name, sources):
         cxx = find_cxx()
         if cxx is None:
             self.skipTest("no C++ compiler found")
 
         with tempfile.TemporaryDirectory() as directory:
-            binary = Path(directory) / "test_processor_interface"
+            binary = Path(directory) / name
             cmd = [cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", f"-I{RUNTIME}"]
             gcc_install_dir = os.environ.get("GCC_INSTALL_DIR")
             if not gcc_install_dir:
@@ -66,7 +61,7 @@ class ProcessorInterfaceTests(unittest.TestCase):
                     gcc_install_dir = str(local_gcc)
             if gcc_install_dir and "clang" in Path(cxx).name:
                 cmd.append(f"--gcc-install-dir={gcc_install_dir}")
-            cmd.extend([str(src) for src in SOURCES])
+            cmd.extend([str(src) for src in sources])
             cmd.extend(["-o", str(binary)])
 
             compile_result = subprocess.run(cmd, capture_output=True, text=True)
@@ -74,6 +69,28 @@ class ProcessorInterfaceTests(unittest.TestCase):
 
             run_result = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(run_result.returncode, 0, run_result.stderr)
+
+    def test_processor_interface_and_interrupt_controllers(self):
+        self.run_cpp_test(
+            "test_processor_interface",
+            [
+                TESTS_DIR / "test_processor_interface.cpp",
+                RUNTIME / "hw" / "processor_interface.cpp",
+                RUNTIME / "hw" / "interrupt_controllers.cpp",
+                RUNTIME / "hw" / "exi_controller.cpp",
+            ],
+        )
+
+    def test_exi_and_si_controllers(self):
+        self.run_cpp_test(
+            "test_exi_si",
+            [
+                TESTS_DIR / "test_exi_si.cpp",
+                RUNTIME / "hw" / "processor_interface.cpp",
+                RUNTIME / "hw" / "exi_controller.cpp",
+                RUNTIME / "hw" / "si_controller.cpp",
+            ],
+        )
 
 
 if __name__ == "__main__":

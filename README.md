@@ -4,10 +4,6 @@ A native PC port of Wii Sports, built with static recompilation.
 
 No Nintendo code, assets, or disc image belong in this repository. You supply your own dump, on your own machine. The first target is Wii Sports USA Revision 1; there is no playable build yet. See [STATUS.md](STATUS.md) and the [port plan](docs/port-plan.md).
 
-## Name
-
-SportsCompiled sits next to [Wiicompiled](https://github.com/patchzyy/Wiicompiled) (Mario Kart Wii) and [ResortCompiled](https://github.com/redluigi323/ResortCompiled) (Wii Sports Resort). The local working folder can keep another name. This repository is SportsCompiled.
-
 ## What is committed
 
 This repository holds our scripts, patches, docs, and project config. It does not hold copies of upstream projects. Candidate versions and references are recorded in [deps.lock](deps.lock). Checkouts belong in ignored `third_party/`; changes to those tools belong in `patches/`.

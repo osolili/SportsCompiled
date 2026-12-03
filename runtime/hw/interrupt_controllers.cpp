@@ -9,28 +9,11 @@ void InterruptControllers::Reset() noexcept {
     mi_intsr_ = 0;
     dsp_csr_ = 0;
     ai_control_ = 0;
-    exi_cpr_.fill(0);
+    exi_.Reset();
     SyncHollywoodIrq();
     SyncMiInterrupt();
     SyncDspInterrupt();
     SyncAiInterrupt();
-    SyncExiInterrupt();
-}
-
-bool InterruptControllers::ExiChannelForAddress(uint32_t address, unsigned& channel) noexcept {
-    switch (address) {
-    case kRegExi0Cpr:
-        channel = 0;
-        return true;
-    case kRegExi1Cpr:
-        channel = 1;
-        return true;
-    case kRegExi2Cpr:
-        channel = 2;
-        return true;
-    default:
-        return false;
-    }
 }
 
 bool InterruptControllers::Read16(uint32_t address, uint16_t& out_value) const noexcept {
@@ -72,7 +55,7 @@ bool InterruptControllers::Write16(uint32_t address, uint16_t value) noexcept {
 }
 
 bool InterruptControllers::Read32(uint32_t address, uint32_t& out_value) const noexcept {
-    if (pi_.Read32(address, out_value)) {
+    if (pi_.Read32(address, out_value) || exi_.Read32(address, out_value)) {
         return true;
     }
     switch (address) {
@@ -86,18 +69,12 @@ bool InterruptControllers::Read32(uint32_t address, uint32_t& out_value) const n
         out_value = ai_control_;
         return true;
     default:
-        break;
+        return false;
     }
-    unsigned channel = 0;
-    if (ExiChannelForAddress(address, channel)) {
-        out_value = exi_cpr_[channel];
-        return true;
-    }
-    return false;
 }
 
 bool InterruptControllers::Write32(uint32_t address, uint32_t value) noexcept {
-    if (pi_.Write32(address, value)) {
+    if (pi_.Write32(address, value) || exi_.Write32(address, value)) {
         return true;
     }
     switch (address) {
@@ -116,19 +93,8 @@ bool InterruptControllers::Write32(uint32_t address, uint32_t value) noexcept {
         return true;
     }
     default:
-        break;
+        return false;
     }
-    unsigned channel = 0;
-    if (ExiChannelForAddress(address, channel)) {
-        const uint32_t remaining_irqs =
-            (exi_cpr_[channel] & kExiCprW1cBits) & ~(value & kExiCprW1cBits);
-        const uint32_t readonly_status = exi_cpr_[channel] & kExiCprExt;
-        exi_cpr_[channel] =
-            remaining_irqs | readonly_status | (value & kExiCprWritableBits);
-        SyncExiInterrupt();
-        return true;
-    }
-    return false;
 }
 
 void InterruptControllers::RaiseHollywoodIrq(uint32_t flags) noexcept {
@@ -152,11 +118,7 @@ void InterruptControllers::RaiseAiInterrupt() noexcept {
 }
 
 void InterruptControllers::RaiseExiInterrupt(unsigned channel, uint32_t flags) noexcept {
-    if (channel >= exi_cpr_.size()) {
-        return;
-    }
-    exi_cpr_[channel] |= (flags & kExiCprW1cBits);
-    SyncExiInterrupt();
+    exi_.RaiseInterrupt(channel, flags);
 }
 
 void InterruptControllers::SyncHollywoodIrq() noexcept {
@@ -178,17 +140,6 @@ void InterruptControllers::SyncAiInterrupt() noexcept {
     const bool pending =
         (ai_control_ & kAiInt) != 0 && (ai_control_ & kAiIntMask) != 0;
     pi_.SetInterrupt(ProcessorInterface::kIntAi, pending);
-}
-
-void InterruptControllers::SyncExiInterrupt() noexcept {
-    bool pending = false;
-    for (const uint32_t cpr : exi_cpr_) {
-        if ((cpr & (cpr << 1) & kExiCprW1cBits) != 0) {
-            pending = true;
-            break;
-        }
-    }
-    pi_.SetInterrupt(ProcessorInterface::kIntExi, pending);
 }
 
 } // namespace sportscompiled::hw

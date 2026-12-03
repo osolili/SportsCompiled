@@ -1,8 +1,8 @@
 #pragma once
 
-#include <array>
 #include <cstdint>
 
+#include "hw/exi_controller.h"
 #include "hw/processor_interface.h"
 
 namespace sportscompiled::hw {
@@ -66,7 +66,11 @@ public:
         kExiCprExiIntMask | kExiCprTcIntMask | 0x03F0u | kExiCprExtIntMask |
         kExiCprRomDis;
 
-    explicit InterruptControllers(ProcessorInterface& pi) noexcept : pi_(pi) {}
+    explicit InterruptControllers(ProcessorInterface& pi) noexcept
+        : pi_(pi), exi_(pi) {}
+
+    ExiController& Exi() noexcept { return exi_; }
+    const ExiController& Exi() const noexcept { return exi_; }
 
     void Reset() noexcept;
 
@@ -87,18 +91,15 @@ private:
     void SyncMiInterrupt() noexcept;
     void SyncDspInterrupt() noexcept;
     void SyncAiInterrupt() noexcept;
-    void SyncExiInterrupt() noexcept;
-
-    static bool ExiChannelForAddress(uint32_t address, unsigned& channel) noexcept;
 
     ProcessorInterface& pi_;
+    ExiController exi_;
     uint32_t hollywood_irq_flag_ = 0;
     uint32_t hollywood_irq_mask_ = 0;
     uint16_t mi_intmr_ = 0;
     uint16_t mi_intsr_ = 0;
     uint16_t dsp_csr_ = 0;
     uint32_t ai_control_ = 0;
-    std::array<uint32_t, 3> exi_cpr_{};
 };
 
 } // namespace sportscompiled::hw

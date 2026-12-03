@@ -1,11 +1,15 @@
 #include "guest_abi/guest_abi.h"
+#include "hle/exi_hle.h"
 #include "hw/interrupt_controllers.h"
 #include "hw/processor_interface.h"
+#include "hw/si_controller.h"
+#include "hw/wii_boot_state.h"
 
 #include <bit>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string_view>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -15,6 +19,8 @@ namespace {
 constexpr uint32_t kEntry = 0x80006124u;
 constexpr uintptr_t kFlatBase = GuestFlat::kFixedFlatGuestBase;
 constexpr int kBoundary = 20;
+constexpr size_t kMem2Size = 0x04000000u;
+constexpr uint32_t kRegViClk = 0xCC00206Cu;
 
 struct GuestRam {
     uint32_t base;
@@ -22,11 +28,35 @@ struct GuestRam {
 };
 
 constexpr GuestRam kRam[] = {
+    {0x00000000u, Memory::kMem1Size},
     {Memory::kMem1CachedBase, Memory::kMem1Size},
+    {Memory::kMem1UncachedBase, Memory::kMem1Size},
+    {Memory::kMem2PhysicalBase, kMem2Size},
+    {Memory::kMem2CachedBase, kMem2Size},
+    {Memory::kMem2UncachedBase, kMem2Size},
 };
 
 sportscompiled::hw::ProcessorInterface g_pi;
 sportscompiled::hw::InterruptControllers g_interrupt_controllers{g_pi};
+sportscompiled::hw::SiController g_si{g_pi};
+sportscompiled::hle::ExiHle g_exi_hle{g_interrupt_controllers.Exi()};
+uint16_t g_vi_clk = 0;
+
+bool DmaReadGuestRam(uint32_t guest_address, uint8_t* dst, size_t length, void*) {
+    if (!Memory::Contains(guest_address, length)) {
+        return false;
+    }
+    std::memcpy(dst, Memory::GetPointer(guest_address, length), length);
+    return true;
+}
+
+bool DmaWriteGuestRam(uint32_t guest_address, const uint8_t* src, size_t length, void*) {
+    if (!Memory::Contains(guest_address, length)) {
+        return false;
+    }
+    std::memcpy(Memory::GetPointer(guest_address, length), src, length);
+    return true;
+}
 
 [[noreturn]] void stop(const char* operation, uint32_t address) noexcept {
     std::fprintf(stderr, "[probe] %s at 0x%08x (guest function 0x%08x)\n",
@@ -51,6 +81,29 @@ void handle_fault(int signal, siginfo_t* info, void*) {
     _exit(kBoundary);
 }
 
+bool map_aliased_ram(const char* name, size_t size, const uint32_t* bases, size_t base_count) {
+    const int fd = ::memfd_create(name, MFD_CLOEXEC);
+    if (fd < 0) {
+        std::perror("create guest RAM backing");
+        return false;
+    }
+    if (::ftruncate(fd, static_cast<off_t>(size)) != 0) {
+        std::perror("size guest RAM backing");
+        ::close(fd);
+        return false;
+    }
+    for (size_t i = 0; i < base_count; ++i) {
+        void* target = reinterpret_cast<void*>(kFlatBase + bases[i]);
+        if (::mmap(target, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) != target) {
+            std::perror("map guest RAM view");
+            ::close(fd);
+            return false;
+        }
+    }
+    ::close(fd);
+    return true;
+}
+
 bool initialize_guest_memory() {
     // Reserve without replacing any existing host mapping; only guest RAM
     // becomes accessible. MMIO and out-of-range RAM remain guard pages.
@@ -60,12 +113,13 @@ bool initialize_guest_memory() {
         std::perror("reserve flat guest space");
         return false;
     }
-    for (const auto& region : kRam) {
-        if (::mprotect(reinterpret_cast<void*>(kFlatBase + region.base), region.size,
-                       PROT_READ | PROT_WRITE) != 0) {
-            std::perror("map guest RAM");
-            return false;
-        }
+    constexpr uint32_t kMem1Views[] = {
+        0x00000000u, Memory::kMem1CachedBase, Memory::kMem1UncachedBase};
+    constexpr uint32_t kMem2Views[] = {
+        Memory::kMem2PhysicalBase, Memory::kMem2CachedBase, Memory::kMem2UncachedBase};
+    if (!map_aliased_ram("wii-mem1", Memory::kMem1Size, kMem1Views, std::size(kMem1Views)) ||
+        !map_aliased_ram("wii-mem2", kMem2Size, kMem2Views, std::size(kMem2Views))) {
+        return false;
     }
     struct sigaction action{};
     action.sa_sigaction = handle_fault;
@@ -111,6 +165,11 @@ extern "C" void InitializeDataSections();
 #undef PROBE_FUNCTION
 
 const TranslatedFunctionInfo* TranslatedFunctionRegistry::FindByAddressPtrSlow(uint32_t address) {
+    if (auto* hle = sportscompiled::hle::ExiHle::LookupHandler(address)) {
+        static thread_local TranslatedFunctionInfo hle_entry{};
+        hle_entry = TranslatedFunctionInfo{.address = address, .rawCpuInvoker = hle};
+        return &hle_entry;
+    }
     static const TranslatedFunctionInfo registry[] = {
 #define PROBE_FUNCTION(guest, symbol) {.address = 0x##guest##u, .rawCpuInvoker = symbol},
 #include "guest_functions.inc"
@@ -175,6 +234,9 @@ uint8_t Read8Slow(uint32_t address) { return read_ram<uint8_t>(address); }
 uint16_t Read16Slow(uint32_t address) {
     if (IsMmioAddress(address)) {
         uint16_t value = 0;
+        if (address == kRegViClk) {
+            return g_vi_clk;
+        }
         if (g_interrupt_controllers.Read16(address, value)) {
             return value;
         }
@@ -185,7 +247,7 @@ uint16_t Read16Slow(uint32_t address) {
 uint32_t Read32Slow(uint32_t address) {
     if (IsMmioAddress(address)) {
         uint32_t value = 0;
-        if (g_interrupt_controllers.Read32(address, value)) {
+        if (g_interrupt_controllers.Read32(address, value) || g_si.Read32(address, value)) {
             return value;
         }
         stop("unimplemented MMIO", address);
@@ -196,6 +258,10 @@ uint64_t Read64Slow(uint32_t address) { return read_ram<uint64_t>(address); }
 void Write8Slow(uint32_t address, uint8_t value) { write_ram(address, value); }
 void Write16Slow(uint32_t address, uint16_t value) {
     if (IsMmioAddress(address)) {
+        if (address == kRegViClk) {
+            g_vi_clk = value;
+            return;
+        }
         if (g_interrupt_controllers.Write16(address, value)) {
             return;
         }
@@ -205,7 +271,7 @@ void Write16Slow(uint32_t address, uint16_t value) {
 }
 void Write32Slow(uint32_t address, uint32_t value) {
     if (IsMmioAddress(address)) {
-        if (g_interrupt_controllers.Write32(address, value)) {
+        if (g_interrupt_controllers.Write32(address, value) || g_si.Write32(address, value)) {
             return;
         }
         stop("unimplemented MMIO", address);
@@ -241,6 +307,9 @@ int main() {
         return 2;
     }
     InitializeDataSections();
+    sportscompiled::hw::SeedWiiBootState();
+    g_interrupt_controllers.Exi().SetMemoryCallbacks({DmaReadGuestRam, DmaWriteGuestRam, nullptr});
+    sportscompiled::hle::ExiHle::Bind(&g_exi_hle);
 
     std::fprintf(stderr, "[probe] entering translated Wii Sports startup at 0x%08x\n", kEntry);
     CpuContext& cpu = GetPersistentCpuContext();

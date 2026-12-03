@@ -23,26 +23,34 @@ the libstdc++ toolchain files. The executable, its logs, and its temporary
 files stay in `work/rspe01_01/native-probe/`.
 
 The regression check passes only if the probe enters `__start` at
-`0x80006124`, runs through `__OSInterruptInit` (`0x800F1930`),
-`__OSContextInit` (`0x800EEF60`), and `__OSCacheInit` (`0x800EE5E8`), and
-stops at the unlinked `EXIInit` call (`0x800D8C44`) from `OSInit`
+`0x80006124`, completes `__OSInterruptInit` (`0x800F1930`),
+`__OSContextInit` (`0x800EEF60`), `__OSCacheInit` (`0x800EE5E8`),
+`EXIInit` (`0x800D8C44`), `SIInit` (`0x80140C34`), `__OSInitSram`
+(`0x800F347C`), and `__OSThreadInit` (`0x800F3EC4`), and stops at the
+unlinked `__OSInitAudioSystem` call (`0x800EDE5C`) from `OSInit`
 (`0x800EC818`).
 
-The probe wires [the Processor Interface](../runtime/hw/processor_interface.h)
-(`0xCC003000` cause, `0xCC003004` mask, `0xCC003024` reset code) and
-[the startup interrupt-controller registers](../runtime/hw/interrupt_controllers.h)
-(Hollywood PPC IRQ, MI, DSP, AI, and EXI CPR) into the checked MMIO slow
-paths. Unimplemented MMIO registers and unlinked guest functions still fail
-immediately rather than faking device responses. A timeout, earlier missing
-function, or unrelated memory fault fails the check.
+The probe maps aliased MEM1 (`0x00000000`/`0x80000000`/`0xC0000000`, 24 MiB)
+and retail MEM2 (`0x10000000`/`0x90000000`/`0xD0000000`, 64 MiB), seeds
+[Wii boot state](../runtime/hw/wii_boot_state.h) in low MEM1, and wires
+[the Processor Interface](../runtime/hw/processor_interface.h) (`0xCC003000`,
+`0xCC003004`, `0xCC003024`),
+[the startup interrupt controllers](../runtime/hw/interrupt_controllers.h),
+[the EXI controller and internal SRAM](../runtime/hw/exi_controller.h) (with
+[EXI guest-ABI handlers](../runtime/hle/exi_hle.h)),
+[the SI controller](../runtime/hw/si_controller.h), and `VI_VICLK`
+(`0xCC00206C`). Unimplemented MMIO registers and unlinked guest functions
+still fail immediately rather than faking device responses. A timeout, earlier
+missing function, or unrelated memory fault fails the check.
 
-Run `python3 -m unittest discover -s tests` to run the C++ Processor Interface
-and interrupt-controller unit tests alongside the Python converter tests.
+Run `python3 -m unittest discover -s tests` to run the C++ hardware unit tests
+alongside the Python converter tests.
 
 ## Next runtime goals
 
-1. Implement minimal EXI/SI/boot-state support and link the remaining `OSInit`
-   callees (`EXIInit`, `SIInit`, `__OSInitSram`, `__OSThreadInit`,
-   `__OSInitAudioSystem`, etc.) to reach the translated game's `main`, reliably.
+1. Implement minimal audio/DSP, memory-protection, IPC/Starlet, SC, and DVD
+   init support on the remaining `OSInit` path (`__OSInitAudioSystem`,
+   `__OSInitMemoryProtection`, `IPCCltInit`, `SCInit`, `DVDInit`) to reach the
+   translated game's `main`, reliably.
 2. Bring up disc access, graphics, and audio far enough to reach the title
    screen. Phone-controller work comes after the core Wii Remote path works.
