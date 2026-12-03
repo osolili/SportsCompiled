@@ -1,5 +1,5 @@
-# Candidate build inputs and research references. Do not copy their trees
-# into this repository. Only the dtk release has been exercised so far.
+# Build inputs and research references. Do not copy their trees into this
+# repository. The native runtime and Aurora pins are not yet build-tested.
 
 [wiicompiled]
 url = https://github.com/patchzyy/Wiicompiled
@@ -24,3 +24,9 @@ url = https://github.com/encounter/decomp-toolkit
 commit = 3eb731496df4166bd26a0fe7979645f9262757ba
 release = v1.9.1
 linux_x86_64_sha256 = a8e4114589f206f5aec3ef4ae312ced3577357f8d7fb76b9eb0678694fd87d38
+
+# Verified SDK for the Linux x86-64 translator build.
+[dotnet-sdk]
+version = 10.0.404
+linux_x86_64_url = https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.404/dotnet-sdk-10.0.404-linux-x64.tar.gz
+linux_x86_64_sha512 = 577d0eb17fec33d029104c5c63a1ab0accc3e28776274abef2218dbac5af18d2109b5406d26b31d76f5c245215e3ba0926a94c20246c672c41847c9e1eb1dc50

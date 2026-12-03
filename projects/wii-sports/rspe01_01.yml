@@ -18,12 +18,14 @@ inputs:
 
 translation:
   allow_unsupported_instructions: false
+  function_map:
+    path: work/rspe01_01/function-map.txt
 
 runtime:
   native_abi_directories: []
 
 output:
-  root: work/rspe01_01/generated
+  root: work/rspe01_01/mapped
   functions: functions
   runtime_config: RuntimeConfig.h
   data_initializer: data_sections_init.cpp

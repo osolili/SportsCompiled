@@ -9,7 +9,7 @@ That verifies the executable, not every file in the dump.
 
 | Upstream | How we use it |
 | --- | --- |
-| [WiiCompiled](https://github.com/patchzyy/Wiicompiled) | Try its generic DOL translator as-is; assess which parts of its native Wii runtime are portable. Its Mario Kart Wii addresses are not ours. |
+| [WiiCompiled](https://github.com/patchzyy/Wiicompiled) | Built and ran its unmodified generic DOL translator; next, assess which parts of its native Wii runtime are portable. Its Mario Kart Wii addresses are not ours. |
 | [ResortCompiled](https://github.com/redluigi323/ResortCompiled) | Reference for retargeting runtime hooks and organizing a port. It targets a different game; do not assume its hooks work unchanged. |
 | [ogws](https://github.com/doldecomp/ogws) | Use symbol metadata for the exact Wii Sports revision to seed discovery and identify SDK functions. The matching decomp is a reference, not the native build. |
 | [Aurora](https://github.com/patchzyy/aurora-wiicompiled) | Evaluate the graphics backend at the submodule revision pinned by WiiCompiled. |
@@ -38,17 +38,75 @@ printf '%s  %s\n' 8bb422971b88b5551a37de98db69557df7b46637 \
 
 The DOL header gives the entry point (`0x80006124`). Its first branch calls
 `__init_registers` (`0x80006290`), which sets `r13=0x804C5380` and
-`r2=0x804C7A20`. The [draft translator manifest](../projects/wii-sports/rspe01_01.yml)
+`r2=0x804C7A20`. The [translator manifest](../projects/wii-sports/rspe01_01.yml)
 records those bases and the verified DOL's SHA-256.
+
+## Reproduce the local translation
+
+Check out the `wiicompiled` and `ogws` commits in [the lockfile](../deps.lock)
+into `third_party/wiicompiled` and `third_party/ogws`. You don't need to run
+their setup scripts or initialize WiiCompiled's graphics submodule for this
+step. Install the SHA-512-verified .NET 10 SDK from the lockfile under
+`third_party/dotnet-10.0.404` on Linux x86-64, or set `DOTNET` to the absolute
+path to an equivalent .NET 10-only installation. The CLI still targets
+`net8.0`; .NET 10 builds it without source changes and `--roll-forward Major`
+runs it on the supported .NET 10 runtime. The .NET 8 runtime is out of support.
+
+Run these commands from the repository root after verifying the DOL:
+
+```sh
+umask 077
+export DOTNET_CLI_HOME="$PWD/third_party/dotnet-home"
+export NUGET_PACKAGES="$PWD/third_party/nuget"
+export DOTNET_CLI_TELEMETRY_OPTOUT=1
+DOTNET="${DOTNET:-$PWD/third_party/dotnet-10.0.404/dotnet}"
+CLI=third_party/wiicompiled/translator/src/Translator.Cli
+PROJECT=projects/wii-sports/rspe01_01.yml
+WORK=work/rspe01_01
+
+"$DOTNET" build "$CLI/Translator.Cli.csproj" -c Release \
+  --source https://api.nuget.org/v3/index.json
+CLI="$CLI/bin/Release/net8.0/Translator.Cli.dll"
+python3 scripts/ogws_function_map.py third_party/ogws/config/RSPE01_01/symbols.txt \
+  > "$WORK/function-map.txt"
+"$DOTNET" --roll-forward Major "$CLI" info --project "$PROJECT"
+"$DOTNET" --roll-forward Major "$CLI" translate-recursive 0x80006124 \
+  --project "$PROJECT" --threads 4 --bounded-ir \
+  --output-metadata "$WORK/mapped/translation.json"
+"$DOTNET" --roll-forward Major "$CLI" generate-data-init --project "$PROJECT"
+```
+
+For a translation-only CMake graph, use an empty native-source directory
+so the translator does not pick up Mario Kart Wii's guest-address hooks:
+
+```sh
+mkdir -p "$WORK/native-stubs/src"
+"$DOTNET" --roll-forward Major "$CLI" emit-build-shards --project "$PROJECT" \
+  --base-metadata "$WORK/mapped/translation.json" \
+  --base-functions-dir "$WORK/mapped/functions" \
+  --native-source-dir "$WORK/native-stubs/src" \
+  --out "$WORK/mapped/build_shards"
+```
+
+The strict entry-point-only pass emitted **2,224** functions. Using 14,121
+`.init`/`.text` function addresses from `ogws`, excluding a padding symbol,
+the strict mapped pass emitted **14,161** functions. The translator reported
+2,229 reached in the initial walk and 11,932 seeded speculatively. The
+translation-only build graph grouped them into **72** shards. These outputs
+have not been compiled or run. The counts don't prove complete call coverage
+or a working game. Generated C++ and the data initializer are kept local.
+
+Run `python3 -m unittest discover -s tests` for the converter and publication
+checks; these tests use no game data. If running WiiCompiled's upstream suite,
+use a checkout whose absolute path does not contain `third_party`: one
+Mario Kart Wii test excludes every source file below a directory of that name.
 
 ## What still needs to be built
 
-1. Install a supported .NET 8 SDK and build the pinned WiiCompiled CLI.
-   Run `info` against the draft manifest, then try
-   `translate-recursive 0x80006124 --project projects/wii-sports/rspe01_01.yml`.
-   Check for unsupported instructions or unresolved calls. Build a local
-   function map from verified `ogws` symbols if discovery needs it.
-2. Audit runtime hooks for that revision. Start with memory, startup/OS,
+1. Build a minimal native startup harness and exercise the recompiled entry
+   point. Identify which libraries and ABI helpers are game-independent before
+   bringing in WiiCompiled runtime code.
+2. Audit runtime hooks for this revision. Start with memory, startup/OS,
    timing, and file access, followed by graphics, audio, saves, and input.
    The first native milestone is reaching the title screen reliably.
 3. Validate gameplay with the core runtime. Add LAN phone input via DSU /
