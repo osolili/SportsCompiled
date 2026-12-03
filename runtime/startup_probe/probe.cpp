@@ -1,0 +1,212 @@
+#include "guest_abi/guest_abi.h"
+
+#include <bit>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <string_view>
+#include <sys/mman.h>
+#include <unistd.h>
+
+namespace {
+
+constexpr uint32_t kEntry = 0x80006124u;
+constexpr uintptr_t kFlatBase = GuestFlat::kFixedFlatGuestBase;
+constexpr int kBoundary = 20;
+
+struct GuestRam {
+    uint32_t base;
+    size_t size;
+};
+
+constexpr GuestRam kRam[] = {
+    {Memory::kMem1CachedBase, Memory::kMem1Size},
+};
+
+[[noreturn]] void stop(const char* operation, uint32_t address) noexcept {
+    std::fprintf(stderr, "[probe] %s at 0x%08x (guest function 0x%08x)\n",
+                 operation, address, RecompMod::g_currentTranslatedExecutionAddress);
+    std::exit(kBoundary);
+}
+
+void handle_fault(int signal, siginfo_t* info, void*) {
+    const auto addr = reinterpret_cast<uintptr_t>(info->si_addr);
+    if (addr < kFlatBase || addr - kFlatBase >= GuestFlat::kGuestSpaceSize) {
+        constexpr char message[] = "[probe] host memory fault outside the guest address space\n";
+        (void)::write(STDERR_FILENO, message, sizeof(message) - 1);
+        _exit(128 + signal);
+    }
+
+    char message[] = "[probe] unmapped guest access at 0x00000000\n";
+    constexpr char digits[] = "0123456789abcdef";
+    for (unsigned i = 0; i < 8; ++i) {
+        message[sizeof(message) - 3 - i] = digits[((addr - kFlatBase) >> (4 * i)) & 15];
+    }
+    (void)::write(STDERR_FILENO, message, sizeof(message) - 1);
+    _exit(kBoundary);
+}
+
+bool initialize_guest_memory() {
+    // Reserve without replacing any existing host mapping; only guest RAM
+    // becomes accessible. MMIO and out-of-range RAM remain guard pages.
+    if (::mmap(reinterpret_cast<void*>(kFlatBase), GuestFlat::kGuestSpaceSize,
+               PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0)
+        != reinterpret_cast<void*>(kFlatBase)) {
+        std::perror("reserve flat guest space");
+        return false;
+    }
+    for (const auto& region : kRam) {
+        if (::mprotect(reinterpret_cast<void*>(kFlatBase + region.base), region.size,
+                       PROT_READ | PROT_WRITE) != 0) {
+            std::perror("map guest RAM");
+            return false;
+        }
+    }
+    struct sigaction action{};
+    action.sa_sigaction = handle_fault;
+    action.sa_flags = SA_SIGINFO;
+    ::sigemptyset(&action.sa_mask);
+    if (::sigaction(SIGSEGV, &action, nullptr) != 0 ||
+        ::sigaction(SIGBUS, &action, nullptr) != 0) {
+        std::perror("install guest fault reporter");
+        return false;
+    }
+    return true;
+}
+
+template <typename T>
+T read_ram(uint32_t address) {
+    const auto* memory = Memory::GetPointer(address, sizeof(T));
+    T value = 0;
+    for (size_t i = 0; i < sizeof(T); ++i) {
+        value = static_cast<T>((value << 8) | memory[i]);
+    }
+    return value;
+}
+
+template <typename T>
+void write_ram(uint32_t address, T value) {
+    auto* out = Memory::GetPointer(address, sizeof(T));
+    uint64_t remaining = value;
+    for (size_t i = sizeof(T); i > 0; --i) {
+        out[i - 1] = static_cast<uint8_t>(remaining);
+        remaining >>= 8;
+    }
+}
+
+} // namespace
+
+// WiiCompiled's generic translation path uses the identity address map.
+// This selects that ABI slot; it does not identify this DOL as a PAL release.
+extern "C" const uint8_t kMkwGuestRegion = static_cast<uint8_t>(GuestRegion::Id::Pal);
+extern "C" void InitializeDataSections();
+
+#define PROBE_FUNCTION(address, symbol) extern "C" void symbol(CpuContext*);
+#include "guest_functions.inc"
+#undef PROBE_FUNCTION
+
+const TranslatedFunctionInfo* TranslatedFunctionRegistry::FindByAddressPtrSlow(uint32_t address) {
+    static const TranslatedFunctionInfo registry[] = {
+#define PROBE_FUNCTION(guest, symbol) {.address = 0x##guest##u, .rawCpuInvoker = symbol},
+#include "guest_functions.inc"
+#undef PROBE_FUNCTION
+    };
+    for (const auto& entry : registry) {
+        if (entry.address == address) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+CpuContext& GetPersistentCpuContext() {
+    static thread_local CpuContext cpu{};
+    return cpu;
+}
+
+uint32_t FilterScnRendererPathMaskOption(uint32_t) noexcept {
+    // This is a hard-coded Mario Kart Wii ABI hook, not Wii Sports behavior.
+    stop("unexpected Mario Kart Wii renderer hook", 0x8023bd38u);
+}
+
+void RuntimeCrash::FatalMissingGuestTarget(uint32_t target, CpuContext*) noexcept {
+    stop("translated target not linked into probe", target);
+}
+
+void ReportMissingIndirectJumpTarget(uint32_t target, CpuContext*) {
+    stop("indirect target not linked into probe", target);
+}
+
+void ShowRuntimeFatalPopup(std::string_view category, std::string_view details) noexcept {
+    std::fputs("[probe] upstream CPU helper reported a fatal error: ", stderr);
+    std::fwrite(category.data(), 1, category.size(), stderr);
+    std::fputs(": ", stderr);
+    std::fwrite(details.data(), 1, details.size(), stderr);
+    std::fputc('\n', stderr);
+    std::exit(2);
+}
+
+bool Memory::Contains(uint32_t address, size_t length) {
+    for (const auto& region : kRam) {
+        const uint64_t offset = static_cast<uint64_t>(address) - region.base;
+        if (offset <= region.size && length <= region.size - offset) {
+            return true;
+        }
+    }
+    return false;
+}
+
+uint8_t* Memory::GetPointer(uint32_t address, size_t length) {
+    if (!Contains(address, length)) {
+        stop(MemoryInline::IsMmioAddress(address) ? "unimplemented MMIO" : "unmapped guest RAM",
+             address);
+    }
+    return reinterpret_cast<uint8_t*>(kFlatBase + address);
+}
+
+namespace MemoryInline {
+uintptr_t g_fullReadablePageBias[kPageCount]{};
+uint8_t Read8Slow(uint32_t address) { return read_ram<uint8_t>(address); }
+uint16_t Read16Slow(uint32_t address) { return read_ram<uint16_t>(address); }
+uint32_t Read32Slow(uint32_t address) { return read_ram<uint32_t>(address); }
+uint64_t Read64Slow(uint32_t address) { return read_ram<uint64_t>(address); }
+void Write8Slow(uint32_t address, uint8_t value) { write_ram(address, value); }
+void Write16Slow(uint32_t address, uint16_t value) { write_ram(address, value); }
+void Write32Slow(uint32_t address, uint32_t value) { write_ram(address, value); }
+
+template <typename T>
+T ReadResolvedFallback(uint32_t address) {
+    return read_ram<T>(address);
+}
+template uint8_t ReadResolvedFallback<uint8_t>(uint32_t);
+template uint16_t ReadResolvedFallback<uint16_t>(uint32_t);
+template uint32_t ReadResolvedFallback<uint32_t>(uint32_t);
+template uint64_t ReadResolvedFallback<uint64_t>(uint32_t);
+
+template <typename T>
+void WriteResolvedFallback(uint32_t address, T value) {
+    write_ram(address, value);
+}
+template void WriteResolvedFallback<uint8_t>(uint32_t, uint8_t);
+template void WriteResolvedFallback<uint16_t>(uint32_t, uint16_t);
+template void WriteResolvedFallback<uint32_t>(uint32_t, uint32_t);
+template void WriteResolvedFallback<uint64_t>(uint32_t, uint64_t);
+
+void WriteResolvedFallbackFloat64(uint32_t address, double value) {
+    write_ram(address, std::bit_cast<uint64_t>(value));
+}
+} // namespace MemoryInline
+
+int main() {
+    if (!initialize_guest_memory()) {
+        return 2;
+    }
+    InitializeDataSections();
+
+    std::fprintf(stderr, "[probe] entering translated Wii Sports startup at 0x%08x\n", kEntry);
+    CpuContext& cpu = GetPersistentCpuContext();
+    cpu.pc = kEntry;
+    InvokeDirectCpu<kEntry>(&cpu);
+    std::fputs("[probe] translated startup returned\n", stderr);
+    return 0;
+}

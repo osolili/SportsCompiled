@@ -23,6 +23,7 @@ STATUS.md                where the work stands
 deps.lock                pinned build candidates and research references
 patches/                 our diffs against upstream tools
 scripts/                 setup, extract, and build
+runtime/startup_probe/   headless native startup checkpoint
 projects/wii-sports/     translator config that contains no game bytes
 docs/                    research notes
 third_party/             gitignored upstream checkouts

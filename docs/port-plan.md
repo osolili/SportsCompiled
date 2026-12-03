@@ -92,9 +92,10 @@ The strict entry-point-only pass emitted **2,224** functions. Using 14,121
 `.init`/`.text` function addresses from `ogws`, excluding a padding symbol,
 the strict mapped pass emitted **14,161** functions. The translator reported
 2,229 reached in the initial walk and 11,932 seeded speculatively. The
-translation-only build graph grouped them into **72** shards. These outputs
-have not been compiled or run. The counts don't prove complete call coverage
-or a working game. Generated C++ and the data initializer are kept local.
+translation-only build graph grouped them into **72** shards. A small subset
+has been compiled and run in the [native startup probe](startup-probe.md);
+the full graph has not been built. The counts don't prove complete call
+coverage or a working game. Generated C++ and the data initializer stay local.
 
 Run `python3 -m unittest discover -s tests` for the converter tests, which
 use no game data. If running WiiCompiled's upstream suite,
@@ -103,9 +104,9 @@ Mario Kart Wii test excludes every source file below a directory of that name.
 
 ## What still needs to be built
 
-1. Build a minimal native startup harness and exercise the recompiled entry
-   point. Identify which libraries and ABI helpers are game-independent before
-   bringing in WiiCompiled runtime code.
+1. Advance the [native startup probe](startup-probe.md) past interrupt
+   initialization. Identify which libraries and ABI helpers are
+   game-independent before bringing in more WiiCompiled runtime code.
 2. Audit runtime hooks for this revision. Start with memory, startup/OS,
    timing, and file access, followed by graphics, audio, saves, and input.
    The first native milestone is reaching the title screen reliably.

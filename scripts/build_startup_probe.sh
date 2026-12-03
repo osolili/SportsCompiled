@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+if (( $# > 1 )) || [[ ${1:-} != "" && $1 != --check ]]; then
+    printf 'Usage: %s [--check]\n' "$0" >&2
+    exit 2
+fi
+
+if [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
+    printf '%s\n' 'The startup probe currently targets Linux x86-64.' >&2
+    exit 2
+fi
+
+cxx=${CXX:-clang++}
+upstream=third_party/wiicompiled
+runtime="$upstream/runtime"
+probe=runtime/startup_probe
+generated=work/rspe01_01/mapped
+output=work/rspe01_01/native-probe
+
+expected=$(python3 -c 'import configparser; c = configparser.ConfigParser(); c.read("deps.lock"); print(c["wiicompiled"]["commit"])')
+actual=$(git -C "$upstream" rev-parse --verify HEAD 2>/dev/null || true)
+if [[ $actual != "$expected" ]]; then
+    printf '%s\n' 'Check out the WiiCompiled commit in deps.lock first.' >&2
+    exit 2
+fi
+
+if [[ ! -s "$generated/data_sections_init_blobs.S" ]]; then
+    printf '%s\n' 'Generate the translated sources and data initializer first (docs/port-plan.md).' >&2
+    exit 2
+fi
+
+flags=(-std=c++20 -O1 -march=x86-64-v3 -fno-fast-math -ffp-contract=off
+       -ffunction-sections -fdata-sections "-I$runtime/include")
+if [[ -n ${GCC_INSTALL_DIR:-} ]]; then
+    flags+=("--gcc-install-dir=$GCC_INSTALL_DIR")
+fi
+
+sources=("$probe/probe.cpp" "$runtime/src/ppc_helpers.cpp" "$runtime/src/fpu_helpers.cpp"
+         "$runtime/src/ppc_quantized.cpp"
+         "$generated/data_sections_init.cpp" "$generated/data_sections_init_blobs.S")
+pattern='^PROBE_FUNCTION\([A-F0-9]{8}, (func_[A-F0-9]{8})\)'
+while IFS= read -r line; do
+    if [[ $line =~ $pattern ]]; then
+        sources+=("$generated/functions/${BASH_REMATCH[1]}.cpp")
+    elif [[ -n $line && $line != //* ]]; then
+        printf 'Invalid probe function: %s\n' "$line" >&2
+        exit 2
+    fi
+done < "$probe/guest_functions.inc"
+
+mkdir -p "$output/tmp"
+export TMPDIR="$PWD/$output/tmp"
+"$cxx" "${flags[@]}" -Wl,--gc-sections,-z,noexecstack "${sources[@]}" -o "$output/startup-probe"
+printf 'Built %s/startup-probe\n' "$output"
+
+if [[ ${1:-} == --check ]]; then
+    trace="$output/check.log"
+    status=0
+    timeout 15s "$output/startup-probe" > "$trace" 2>&1 || status=$?
+    if [[ $status != 20 ]] ||
+        ! grep -Fxq '[probe] entering translated Wii Sports startup at 0x80006124' "$trace" ||
+        ! grep -Fxq '[probe] unimplemented MMIO at 0xcc003004 (guest function 0x800f1930)' "$trace"; then
+        printf 'Startup did not reach the expected checkpoint (exit %s); see %s.\n' "$status" "$trace" >&2
+        exit 1
+    fi
+    printf '%s\n' 'Startup checkpoint verified: __OSInterruptInit reached the PI interrupt-mask write.'
+fi
