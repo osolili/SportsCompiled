@@ -1,0 +1,96 @@
+# Copyrighted game data. Never commit a dump, an executable taken from a
+# disc, or files extracted from one. The real dump lives outside this
+# repository. These rules are the second line if a copy lands in the tree.
+*.iso
+*.wbfs
+*.gcm
+*.rvz
+*.wia
+*.ciso
+*.gcz
+*.nfs
+*.tgc
+*.dol
+*.rel
+*.wad
+*.rarc
+*.arc
+*.szs
+*.u8
+*.breff
+*.breft
+*.brres
+*.brsar
+*.brstm
+*.thp
+*.bnr
+*.tpl
+*.ast
+*.aw
+*.dsp
+*.hps
+*.afc
+*.strm
+
+# Local-only trees. Upstream checkouts and anything produced by running
+# tools against a disc stay here and stay untracked.
+/disc/
+/orig/
+/extracted/
+/work/
+/third_party/
+/external/
+/out/
+/build/
+/build-*/
+
+# Build output
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+*.d
+*.ninja_deps
+*.ninja_log
+/CMakeCache.txt
+/CMakeFiles/
+/cmake-build-*/
+
+# Secrets and machine config
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+id_ecdsa
+id_ecdsa.*
+*.kdbx
+credentials.json
+secrets.json
+/secrets/
+/.secrets/
+*.token
+hosts.yml
+
+# The old in-tree dump folder, if it is recreated
+/DataForThisComputer_*/
+
+# Editor and OS
+.DS_Store
+Thumbs.db
+*~
+*.swp
+*.swo
+.vscode/
+.idea/
+*.code-workspace

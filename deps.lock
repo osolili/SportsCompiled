@@ -1,0 +1,23 @@
+# Pinned upstream commits. Setup will clone these into third_party/.
+# Nothing is pinned yet. Research has not started.
+# Do not copy these source trees into this repository.
+
+[wiicompiled]
+url = https://github.com/patchzyy/Wiicompiled
+commit =
+
+[resortcompiled]
+url = https://github.com/redluigi323/ResortCompiled
+commit =
+
+[ogws]
+url = https://github.com/doldecomp/ogws
+commit =
+
+[aurora]
+url = https://github.com/encounter/aurora
+commit =
+
+[decomp-toolkit]
+url = https://github.com/encounter/decomp-toolkit
+commit =
