@@ -105,6 +105,15 @@ class HardwareTests(unittest.TestCase):
             ],
         )
 
+    def test_ios_kernel(self):
+        self.run_cpp_test(
+            "test_ios_hle",
+            [
+                TESTS_DIR / "test_ios_hle.cpp",
+                RUNTIME / "hle" / "ios_kernel.cpp",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

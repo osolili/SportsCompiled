@@ -1,0 +1,123 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace sportscompiled::hle {
+
+// Guest memory access callbacks so IosKernel stays decoupled from the flat-RAM
+// runtime and can run directly in unit tests.
+struct IosGuestMemory {
+    void* user_data = nullptr;
+    bool (*read_bytes)(uint32_t address, uint8_t* dst, size_t length, void* user_data) = nullptr;
+    bool (*write_bytes)(uint32_t address, const uint8_t* src, size_t length, void* user_data) = nullptr;
+};
+
+// Pure-C++ Starlet / IOS resource-manager state machine covering startup
+// devices (/dev/stm/*, /dev/fs, /dev/es, /dev/di, /dev/net/kd/*) and virtual
+// NAND system config files (/shared2/sys/SYSCONF, setting.txt).
+class IosKernel {
+public:
+    static constexpr int32_t kResultOk = 0;
+    static constexpr int32_t kResultAccessInternal = -1;
+    static constexpr int32_t kResultExistsInternal = -2;
+    static constexpr int32_t kResultInvalidInternal = -4;
+    static constexpr int32_t kResultConnMaxInternal = -5;
+    static constexpr int32_t kResultNoExistsInternal = -6;
+    static constexpr int32_t kResultInvalid = -101;
+    static constexpr int32_t kResultExists = -105;
+    static constexpr int32_t kResultNoExists = -106;
+    static constexpr int32_t kResultMaxFd = -109;
+
+    static constexpr uint32_t kDvdIntTc = 1u << 0;
+    static constexpr uint32_t kSysconfSize = 0x4000u;
+    static constexpr uint32_t kSettingTxtSize = 256u;
+
+    enum class Device : uint8_t {
+        Unused,
+        StmImmediate,
+        StmEventHook,
+        Fs,
+        Es,
+        Di,
+        NetKdRequest,
+        NetKdTime,
+        VirtualFile,
+    };
+
+    struct RequestOutcome {
+        int32_t ios_return = kResultOk;
+        int32_t callback_result = kResultOk;
+        bool invoke_callback = true;
+    };
+
+    IosKernel() { Reset(); }
+
+    void SetGuestMemory(IosGuestMemory memory) noexcept { memory_ = memory; }
+    void Reset();
+
+    bool StmEventRegistered() const noexcept { return stm_event_registered_; }
+
+    int32_t Open(uint32_t path_addr, uint32_t mode) noexcept;
+    int32_t OpenPath(const std::string& path, uint32_t mode) noexcept;
+    int32_t Close(int32_t fd) noexcept;
+    int32_t Read(int32_t fd, uint32_t buf_addr, int32_t length) noexcept;
+    int32_t Write(int32_t fd, uint32_t buf_addr, int32_t length) noexcept;
+    int32_t Seek(int32_t fd, int32_t offset, int32_t whence) noexcept;
+
+    RequestOutcome Ioctl(int32_t fd, uint32_t cmd, uint32_t in_addr, uint32_t in_len,
+                         uint32_t out_addr, uint32_t out_len) noexcept;
+    RequestOutcome Ioctlv(int32_t fd, uint32_t cmd, uint32_t in_count, uint32_t out_count,
+                          uint32_t vectors_addr) noexcept;
+
+    static std::vector<uint8_t> BuildDefaultSysconf();
+    static std::vector<uint8_t> BuildDefaultSettingTxt();
+
+private:
+    static constexpr size_t kMaxFds = 32;
+
+    struct FdSlot {
+        Device device = Device::Unused;
+        std::string path;
+        uint32_t position = 0;
+        uint32_t mode = 0;
+    };
+
+    FdSlot* GetSlot(int32_t fd) noexcept;
+    const std::vector<uint8_t>* FindVirtualFile(const std::string& path) const noexcept;
+    bool DirectoryExists(const std::string& path) const noexcept;
+
+    bool ReadGuestBytes(uint32_t address, uint8_t* dst, size_t length) const noexcept;
+    bool WriteGuestBytes(uint32_t address, const uint8_t* src, size_t length) const noexcept;
+    bool ReadGuestString(uint32_t address, std::string& out, size_t max_len = 128) const noexcept;
+    bool ReadGuestBe32(uint32_t address, uint32_t& out) const noexcept;
+    bool WriteGuestBe16(uint32_t address, uint16_t value) const noexcept;
+    bool WriteGuestBe32(uint32_t address, uint32_t value) const noexcept;
+    bool WriteGuestBe64(uint32_t address, uint64_t value) const noexcept;
+    bool ZeroGuestRange(uint32_t address, size_t length) const noexcept;
+
+    RequestOutcome HandleStmImmediate(uint32_t cmd) noexcept;
+    RequestOutcome HandleStmEventHook(uint32_t cmd) noexcept;
+    RequestOutcome HandleFsIoctl(uint32_t cmd, uint32_t in_addr, uint32_t in_len,
+                                 uint32_t out_addr, uint32_t out_len) noexcept;
+    RequestOutcome HandleFsIoctlv(uint32_t cmd, uint32_t in_count, uint32_t out_count,
+                                  uint32_t vectors_addr) noexcept;
+    RequestOutcome HandleFileIoctl(const FdSlot& slot, uint32_t cmd, uint32_t out_addr,
+                                   uint32_t out_len) noexcept;
+    RequestOutcome HandleDiIoctl(uint32_t cmd, uint32_t out_addr, uint32_t out_len) noexcept;
+    RequestOutcome HandleNetKdRequest(uint32_t cmd, uint32_t out_addr, uint32_t out_len) noexcept;
+    RequestOutcome HandleNetKdTime(uint32_t cmd, uint32_t out_addr, uint32_t out_len) noexcept;
+    RequestOutcome HandleEsIoctlv(uint32_t cmd, uint32_t in_count, uint32_t out_count,
+                                  uint32_t vectors_addr) noexcept;
+
+    IosGuestMemory memory_{};
+    std::array<FdSlot, kMaxFds> fds_{};
+    std::vector<uint8_t> sysconf_;
+    std::vector<uint8_t> setting_txt_;
+    bool stm_event_registered_ = false;
+};
+
+} // namespace sportscompiled::hle

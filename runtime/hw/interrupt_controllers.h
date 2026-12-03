@@ -14,6 +14,20 @@ namespace sportscompiled::hw {
 class InterruptControllers {
 public:
     // Hollywood PPC interrupt controller.
+    static constexpr uint32_t kRegIpcPpcMsg = 0xCD000000u;
+    static constexpr uint32_t kRegIpcPpcCtrl = 0xCD000004u;
+    static constexpr uint32_t kRegIpcArmMsg = 0xCD000008u;
+    static constexpr uint32_t kRegIpcArmCtrl = 0xCD00000Cu;
+    static constexpr uint32_t kIpcPpcCtrlX1 = 1u << 0;
+    static constexpr uint32_t kIpcPpcCtrlY2 = 1u << 1;
+    static constexpr uint32_t kIpcPpcCtrlY1 = 1u << 2;
+    static constexpr uint32_t kIpcPpcCtrlIy1 = 1u << 3;
+    static constexpr uint32_t kIpcPpcCtrlIy2 = 1u << 4;
+    static constexpr uint32_t kIpcPpcCtrlX2 = 1u << 5;
+    static constexpr uint32_t kIpcPpcCtrlW1cBits = kIpcPpcCtrlY2 | kIpcPpcCtrlY1;
+    static constexpr uint32_t kIpcPpcCtrlWritableBits =
+        kIpcPpcCtrlX1 | kIpcPpcCtrlIy1 | kIpcPpcCtrlIy2 | kIpcPpcCtrlX2;
+
     static constexpr uint32_t kRegHollywoodPpcIrqFlag = 0xCD000030u;
     static constexpr uint32_t kRegHollywoodPpcIrqMask = 0xCD000034u;
     static constexpr uint32_t kRegHollywoodDiFlags = 0xCD800180u;
@@ -103,6 +117,10 @@ private:
     DspController dsp_;
     MiController mi_;
     ExiController exi_;
+    uint32_t ipc_ppc_msg_ = 0;
+    uint32_t ipc_ppc_ctrl_ = 0;
+    uint32_t ipc_arm_msg_ = 0;
+    uint32_t ipc_arm_ctrl_ = 0;
     uint32_t hollywood_irq_flag_ = 0;
     uint32_t hollywood_irq_mask_ = 0;
     uint32_t hollywood_di_flags_ = 0;

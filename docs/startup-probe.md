@@ -23,14 +23,11 @@ the libstdc++ toolchain files. The executable, its logs, and its temporary
 files stay in `work/rspe01_01/native-probe/`.
 
 The regression check passes only if the probe enters `__start` at
-`0x80006124`, completes `__OSInterruptInit` (`0x800F1930`),
-`__OSContextInit` (`0x800EEF60`), `__OSCacheInit` (`0x800EE5E8`),
-`EXIInit` (`0x800D8C44`), `SIInit` (`0x80140C34`), `__OSInitSram`
-(`0x800F347C`), `__OSThreadInit` (`0x800F3EC4`), `__OSInitAudioSystem`
-(`0x800EDE5C`), `__OSInitMemoryProtection` (`0x800F2A94`), `ReportOSInfo`
-(`0x800EC588`), `ClearArena` (`0x800EC18C`), and `ClearMEM2Arena`
-(`0x800EC368`), and stops at the unlinked `IPCCltInit` call (`0x800E4438`)
-from `OSInit` (`0x800EC818`).
+`0x80006124`, completes all of `OSInit` (`0x800EC818`, including `IPCCltInit`,
+`__OSInitSTM`, `SCInit`/`SCCheckStatus`, `__OSInitNet`, `DVDInit`,
+`DVDInquiryAsync`, and `__OSStartPlayRecord`) and `__init_user` (`0x800F6F50`,
+running all 119 global C++ static constructors), and reaches the unlinked
+`main` entry point (`0x80183EE4`) from `__start` (`0x80006124`).
 
 The probe maps aliased MEM1 (`0x00000000`/`0x80000000`/`0xC0000000`, 24 MiB)
 and retail MEM2 (`0x10000000`/`0x90000000`/`0xD0000000`, 64 MiB), seeds
@@ -38,24 +35,26 @@ and retail MEM2 (`0x10000000`/`0x90000000`/`0xD0000000`, 64 MiB), seeds
 [the Processor Interface](../runtime/hw/processor_interface.h) (`0xCC003000`,
 `0xCC003004`, `0xCC003024`),
 [the startup interrupt controllers](../runtime/hw/interrupt_controllers.h)
-(including Hollywood audio-clock registers `0xCD800180`/`0xCD8001CC`/`0xCD8001D0`),
+(including Hollywood audio-clock registers `0xCD800180`/`0xCD8001CC`/`0xCD8001D0`
+and IPC mailbox/control registers `0xCD000000`..`0xCD00000F`),
 [the DSP controller](../runtime/hw/dsp_controller.h) (`0xCC005000`..`0xCC00502B`),
 [the MI controller](../runtime/hw/mi_controller.h) (`0xCC004000`..`0xCC00402F`),
 [the EXI controller and internal SRAM](../runtime/hw/exi_controller.h) (with
 [EXI guest-ABI handlers](../runtime/hle/exi_hle.h)),
-[the SI controller](../runtime/hw/si_controller.h), and `VI_VICLK`
-(`0xCC00206C`). Unimplemented MMIO registers and unlinked guest functions
-still fail immediately rather than faking device responses. A timeout, earlier
-missing function, or unrelated memory fault fails the check.
+[the SI controller](../runtime/hw/si_controller.h),
+[Starlet / IOS kernel HLE](../runtime/hle/ios_kernel.h) (with
+[IOS guest-ABI handlers](../runtime/hle/ios_hle.h)), and `VI_VICLK`
+(`0xCC00206C`). Unimplemented MMIO registers, unsupported IOS commands, and
+unlinked guest functions still fail immediately rather than faking device
+responses. A timeout, earlier missing function, or unrelated memory fault fails
+the check.
 
 Run `python3 -m unittest discover -s tests` to run the C++ hardware unit tests
 alongside the Python converter tests.
 
 ## Next runtime goals
 
-1. Implement Starlet IPC, STM, SC (`SYSCONF`), NWC24/RTC, and DVD init support
-   on the remaining `OSInit` path (`IPCCltInit`, `__OSInitSTM`, `SCInit`,
-   `__OSInitNet`, `DVDInit`, `__init_user`) to reach the translated game's
-   `main`, reliably.
-2. Bring up disc access, graphics, and audio far enough to reach the title
-   screen. Phone-controller work comes after the core Wii Remote path works.
+1. Link `main` (`0x80183EE4`) and bring up VI, GX FIFO/CP/PE/XF, DVD disc image
+   reads, and AI/DSP audio far enough to reach the title screen.
+2. Add smartphone Wii Remote support (DSU / Cemuhook, including WiiMoteDSU)
+   after the core Wii Remote input path works.

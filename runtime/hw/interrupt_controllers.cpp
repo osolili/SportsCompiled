@@ -3,6 +3,10 @@
 namespace sportscompiled::hw {
 
 void InterruptControllers::Reset() noexcept {
+    ipc_ppc_msg_ = 0;
+    ipc_ppc_ctrl_ = 0;
+    ipc_arm_msg_ = 0;
+    ipc_arm_ctrl_ = 0;
     hollywood_irq_flag_ = 0;
     hollywood_irq_mask_ = 0;
     hollywood_di_flags_ = 0;
@@ -30,6 +34,18 @@ bool InterruptControllers::Read32(uint32_t address, uint32_t& out_value) noexcep
         return true;
     }
     switch (address) {
+    case kRegIpcPpcMsg:
+        out_value = ipc_ppc_msg_;
+        return true;
+    case kRegIpcPpcCtrl:
+        out_value = ipc_ppc_ctrl_;
+        return true;
+    case kRegIpcArmMsg:
+        out_value = ipc_arm_msg_;
+        return true;
+    case kRegIpcArmCtrl:
+        out_value = ipc_arm_ctrl_;
+        return true;
     case kRegHollywoodPpcIrqFlag:
         out_value = hollywood_irq_flag_;
         return true;
@@ -59,6 +75,21 @@ bool InterruptControllers::Write32(uint32_t address, uint32_t value) noexcept {
         return true;
     }
     switch (address) {
+    case kRegIpcPpcMsg:
+        ipc_ppc_msg_ = value;
+        return true;
+    case kRegIpcPpcCtrl: {
+        const uint32_t remaining =
+            (ipc_ppc_ctrl_ & kIpcPpcCtrlW1cBits) & ~(value & kIpcPpcCtrlW1cBits);
+        ipc_ppc_ctrl_ = remaining | (value & kIpcPpcCtrlWritableBits);
+        return true;
+    }
+    case kRegIpcArmMsg:
+        ipc_arm_msg_ = value;
+        return true;
+    case kRegIpcArmCtrl:
+        ipc_arm_ctrl_ = value;
+        return true;
     case kRegHollywoodPpcIrqFlag:
         hollywood_irq_flag_ &= ~value;
         SyncHollywoodIrq();

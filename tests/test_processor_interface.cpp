@@ -163,6 +163,15 @@ void TestInterruptControllerAggregation() {
     assert(controllers.Write32(InterruptControllers::kRegExi1Cpr,
                                InterruptControllers::kExiCprTcInt));
     assert(!pi.HasPendingInterrupt());
+
+    // IPC mailbox & control registers (IPCCltInit writes 56 = X2 | IY2 | IY1).
+    uint32_t ipc_val = 0;
+    assert(controllers.Write32(InterruptControllers::kRegIpcPpcMsg, 0x10203040u));
+    assert(controllers.Read32(InterruptControllers::kRegIpcPpcMsg, ipc_val));
+    assert(ipc_val == 0x10203040u);
+    assert(controllers.Write32(InterruptControllers::kRegIpcPpcCtrl, 56u));
+    assert(controllers.Read32(InterruptControllers::kRegIpcPpcCtrl, ipc_val));
+    assert(ipc_val == 56u);
 }
 
 } // namespace

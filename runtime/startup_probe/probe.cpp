@@ -1,5 +1,6 @@
 #include "guest_abi/guest_abi.h"
 #include "hle/exi_hle.h"
+#include "hle/ios_hle.h"
 #include "hw/interrupt_controllers.h"
 #include "hw/processor_interface.h"
 #include "hw/si_controller.h"
@@ -40,6 +41,8 @@ sportscompiled::hw::ProcessorInterface g_pi;
 sportscompiled::hw::InterruptControllers g_interrupt_controllers{g_pi};
 sportscompiled::hw::SiController g_si{g_pi};
 sportscompiled::hle::ExiHle g_exi_hle{g_interrupt_controllers.Exi()};
+sportscompiled::hle::IosKernel g_ios_kernel;
+sportscompiled::hle::IosHle g_ios_hle{g_ios_kernel};
 uint16_t g_vi_clk = 0;
 
 bool DmaReadGuestRam(uint32_t guest_address, uint8_t* dst, size_t length, void*) {
@@ -165,7 +168,11 @@ extern "C" void InitializeDataSections();
 #undef PROBE_FUNCTION
 
 const TranslatedFunctionInfo* TranslatedFunctionRegistry::FindByAddressPtrSlow(uint32_t address) {
-    if (auto* hle = sportscompiled::hle::ExiHle::LookupHandler(address)) {
+    auto* hle = sportscompiled::hle::ExiHle::LookupHandler(address);
+    if (hle == nullptr) {
+        hle = sportscompiled::hle::IosHle::LookupHandler(address);
+    }
+    if (hle != nullptr) {
         static thread_local TranslatedFunctionInfo hle_entry{};
         hle_entry = TranslatedFunctionInfo{.address = address, .rawCpuInvoker = hle};
         return &hle_entry;
@@ -234,9 +241,11 @@ std::atomic<uint8_t> g_executableWriteGuardPages[kExecutableWriteGuardPageCount]
 
 namespace MemoryInline {
 PageEntry g_pageTable[kPageCount]{};
+uintptr_t g_fullPageBias[kPageCount]{};
 uintptr_t g_fullReadablePageBias[kPageCount]{};
 uintptr_t g_fullWritablePageBias[kPageCount]{};
 const SparseWritablePageTable* g_sparseWritablePageTables[kPageCount]{};
+uint8_t g_deferredReadCoveredPages[kPageCount]{};
 uint8_t Read8Slow(uint32_t address) { return read_ram<uint8_t>(address); }
 uint16_t Read16Slow(uint32_t address) {
     if (IsMmioAddress(address)) {
@@ -262,6 +271,8 @@ uint32_t Read32Slow(uint32_t address) {
     return read_ram<uint32_t>(address);
 }
 uint64_t Read64Slow(uint32_t address) { return read_ram<uint64_t>(address); }
+float ReadFloat32Slow(uint32_t address) { return std::bit_cast<float>(Read32Slow(address)); }
+double ReadFloat64Slow(uint32_t address) { return std::bit_cast<double>(Read64Slow(address)); }
 void Write8Slow(uint32_t address, uint8_t value) { write_ram(address, value); }
 void Write16Slow(uint32_t address, uint16_t value) {
     if (IsMmioAddress(address)) {
@@ -285,6 +296,13 @@ void Write32Slow(uint32_t address, uint32_t value) {
     }
     write_ram(address, value);
 }
+void Write64Slow(uint32_t address, uint64_t value) { write_ram(address, value); }
+void WriteFloat32Slow(uint32_t address, double value) {
+    Write32Slow(address, std::bit_cast<uint32_t>(static_cast<float>(value)));
+}
+void WriteFloat64Slow(uint32_t address, double value) {
+    Write64Slow(address, std::bit_cast<uint64_t>(value));
+}
 
 template <typename T>
 T ReadResolvedFallback(uint32_t address) {
@@ -294,6 +312,12 @@ template uint8_t ReadResolvedFallback<uint8_t>(uint32_t);
 template uint16_t ReadResolvedFallback<uint16_t>(uint32_t);
 template uint32_t ReadResolvedFallback<uint32_t>(uint32_t);
 template uint64_t ReadResolvedFallback<uint64_t>(uint32_t);
+double ReadResolvedFallbackFloat32(uint32_t address) {
+    return static_cast<double>(std::bit_cast<float>(read_ram<uint32_t>(address)));
+}
+double ReadResolvedFallbackFloat64(uint32_t address) {
+    return std::bit_cast<double>(read_ram<uint64_t>(address));
+}
 
 template <typename T>
 void WriteResolvedFallback(uint32_t address, T value) {
@@ -304,10 +328,23 @@ template void WriteResolvedFallback<uint16_t>(uint32_t, uint16_t);
 template void WriteResolvedFallback<uint32_t>(uint32_t, uint32_t);
 template void WriteResolvedFallback<uint64_t>(uint32_t, uint64_t);
 
+void WriteResolvedFallbackFloat32(uint32_t address, double value) {
+    write_ram(address, std::bit_cast<uint32_t>(static_cast<float>(value)));
+}
 void WriteResolvedFallbackFloat64(uint32_t address, double value) {
     write_ram(address, std::bit_cast<uint64_t>(value));
 }
 } // namespace MemoryInline
+
+extern "C" {
+void GX_HLE_FIFO_WriteFloat(float) { stop("unimplemented GX FIFO write", 0xCC008000u); }
+void GX_HLE_FIFO_Write32(uint32_t) { stop("unimplemented GX FIFO write", 0xCC008000u); }
+void GX_HLE_FIFO_Write16(uint16_t) { stop("unimplemented GX FIFO write", 0xCC008000u); }
+void GX_HLE_FIFO_Write8(uint8_t) { stop("unimplemented GX FIFO write", 0xCC008000u); }
+void GX_HLE_FIFO_WriteBurst(const uint8_t*, uint32_t) {
+    stop("unimplemented GX FIFO write", 0xCC008000u);
+}
+}
 
 int main() {
     if (!initialize_guest_memory()) {
@@ -317,6 +354,7 @@ int main() {
     sportscompiled::hw::SeedWiiBootState();
     g_interrupt_controllers.Exi().SetMemoryCallbacks({DmaReadGuestRam, DmaWriteGuestRam, nullptr});
     sportscompiled::hle::ExiHle::Bind(&g_exi_hle);
+    sportscompiled::hle::IosHle::Bind(&g_ios_hle);
 
     std::fprintf(stderr, "[probe] entering translated Wii Sports startup at 0x%08x\n", kEntry);
     CpuContext& cpu = GetPersistentCpuContext();

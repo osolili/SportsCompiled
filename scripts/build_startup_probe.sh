@@ -42,7 +42,8 @@ sources=("$probe/probe.cpp" "runtime/hw/processor_interface.cpp"
          "runtime/hw/interrupt_controllers.cpp" "runtime/hw/dsp_controller.cpp"
          "runtime/hw/mi_controller.cpp" "runtime/hw/exi_controller.cpp"
          "runtime/hw/si_controller.cpp" "runtime/hw/wii_boot_state.cpp"
-         "runtime/hle/exi_hle.cpp"
+         "runtime/hle/exi_hle.cpp" "runtime/hle/ios_kernel.cpp"
+         "runtime/hle/ios_hle.cpp"
          "$runtime/src/ppc_helpers.cpp" "$runtime/src/fpu_helpers.cpp"
          "$runtime/src/ppc_quantized.cpp"
          "$generated/data_sections_init.cpp" "$generated/data_sections_init_blobs.S")
@@ -56,9 +57,56 @@ while IFS= read -r line; do
     fi
 done < "$probe/guest_functions.inc"
 
-mkdir -p "$output/tmp"
+mkdir -p "$output/tmp" "$output/obj/runtime" "$output/obj/generated"
 export TMPDIR="$PWD/$output/tmp"
-"$cxx" "${flags[@]}" -Wl,--gc-sections,-z,noexecstack "${sources[@]}" -o "$output/startup-probe"
+
+flags_stamp="$output/obj/flags.stamp"
+printf '%s\n' "$cxx" "${flags[@]}" > "$flags_stamp.tmp"
+if [[ ! -f $flags_stamp ]] || ! cmp -s "$flags_stamp.tmp" "$flags_stamp"; then
+    rm -rf "$output/obj/generated"/*.o
+    mv "$flags_stamp.tmp" "$flags_stamp"
+else
+    rm -f "$flags_stamp.tmp"
+fi
+
+objects=()
+compile_jobs=()
+for src in "${sources[@]}"; do
+    base=$(basename -- "$src")
+    if [[ $src == "$generated/functions/"* ]]; then
+        obj="$output/obj/generated/${base}.o"
+        objects+=("$obj")
+        if [[ ! -f $obj || $src -nt $obj ]]; then
+            compile_jobs+=("$src" "$obj")
+        fi
+    else
+        safe=${src//\//_}
+        obj="$output/obj/runtime/${safe}.o"
+        objects+=("$obj")
+        compile_jobs+=("$src" "$obj")
+    fi
+done
+
+if (( ${#compile_jobs[@]} > 0 )); then
+    jobs=$(nproc 2>/dev/null || echo 4)
+    printf '%s\0' "${compile_jobs[@]}" | xargs -0 -n 2 -P "$jobs" bash -c '
+        cxx=$1; shift
+        src=${@: -2:1}
+        obj=${@: -1:1}
+        flags=("${@:1:$#-2}")
+        if [[ $src == *.S ]]; then
+            "$cxx" -c "$src" -o "$obj"
+        else
+            "$cxx" "${flags[@]}" -c "$src" -o "$obj"
+        fi
+    ' _ "$cxx" "${flags[@]}"
+fi
+
+link_flags=(-Wl,--gc-sections,-z,noexecstack)
+if [[ -n ${GCC_INSTALL_DIR:-} ]]; then
+    link_flags+=("--gcc-install-dir=$GCC_INSTALL_DIR")
+fi
+"$cxx" "${link_flags[@]}" "${objects[@]}" -o "$output/startup-probe"
 printf 'Built %s/startup-probe\n' "$output"
 
 if [[ ${1:-} == --check ]]; then
@@ -67,9 +115,9 @@ if [[ ${1:-} == --check ]]; then
     timeout 15s "$output/startup-probe" > "$trace" 2>&1 || status=$?
     if [[ $status != 20 ]] ||
         ! grep -Fxq '[probe] entering translated Wii Sports startup at 0x80006124' "$trace" ||
-        ! grep -Fxq '[probe] translated target not linked into probe at 0x800e4438 (guest function 0x800ec818)' "$trace"; then
+        ! grep -Fxq '[probe] translated target not linked into probe at 0x80183ee4 (guest function 0x80006124)' "$trace"; then
         printf 'Startup did not reach the expected checkpoint (exit %s); see %s.\n' "$status" "$trace" >&2
         exit 1
     fi
-    printf '%s\n' 'Startup checkpoint verified: OSInit reached IPCCltInit.'
+    printf '%s\n' 'Startup checkpoint verified: __start completed OSInit and __init_user and reached main.'
 fi
