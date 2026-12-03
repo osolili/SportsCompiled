@@ -20,12 +20,18 @@ public:
     static constexpr uint32_t kRegCpuMboxLo = 0xCC005006u;
     static constexpr uint32_t kRegCsr = 0xCC00500Au;
     static constexpr uint32_t kRegArSize = 0xCC005012u;
+    static constexpr uint32_t kRegArMode = 0xCC005016u;
+    static constexpr uint32_t kRegArRefresh = 0xCC00501Au;
     static constexpr uint32_t kRegArDmaMmAddrHi = 0xCC005020u;
     static constexpr uint32_t kRegArDmaMmAddrLo = 0xCC005022u;
     static constexpr uint32_t kRegArDmaArAddrHi = 0xCC005024u;
     static constexpr uint32_t kRegArDmaArAddrLo = 0xCC005026u;
     static constexpr uint32_t kRegArDmaCntHi = 0xCC005028u;
     static constexpr uint32_t kRegArDmaCntLo = 0xCC00502Au;
+    static constexpr uint32_t kRegAiDmaStartHi = 0xCC005030u;
+    static constexpr uint32_t kRegAiDmaStartLo = 0xCC005032u;
+    static constexpr uint32_t kRegAiDmaCsr = 0xCC005036u;
+    static constexpr uint32_t kRegAiDmaBytesLeft = 0xCC00503Au;
 
     // DSP_CSR bits.
     static constexpr uint16_t kCsrReset = 1u << 0;
@@ -44,12 +50,14 @@ public:
     static constexpr uint16_t kCsrW1cBits = kCsrAidInt | kCsrArInt | kCsrDspInt;
     static constexpr uint16_t kCsrWritableBits =
         kCsrPiInt | kCsrHalt | kCsrAidIntMask | kCsrArIntMask |
-        kCsrDspIntMask | kCsrRes;
+        kCsrDspIntMask;
 
     // CPU mailbox status bit (bit 15 of DSP_CPUMBOX_H).
     static constexpr uint16_t kCpuMboxStatusBit = 0x8000u;
     // Standard Nintendo DSP boot ROM initialization completion mail.
     static constexpr uint32_t kDspInitDoneMail = 0xDCD10000u;
+    // __DSP_boot_task final mailbox command (bit 31 stripped by hardware write).
+    static constexpr uint32_t kMailSetStartVectorLow31 = 0x00F3D001u;
 
     explicit DspController(ProcessorInterface& pi) noexcept : pi_(pi) {
         Reset();
@@ -75,10 +83,17 @@ private:
     uint16_t cpu_mbox_lo_ = 0;
     uint16_t csr_ = 0;
     uint16_t ar_size_ = 0;
+    uint16_t ar_mode_ = 0;
+    uint16_t ar_refresh_ = 0;
     uint32_t ar_dma_mmaddr_ = 0;
     uint32_t ar_dma_araddr_ = 0;
     uint32_t ar_dma_cnt_ = 0;
+    uint16_t ai_dma_start_hi_ = 0;
+    uint16_t ai_dma_start_lo_ = 0;
+    uint16_t ai_dma_csr_ = 0;
+    uint16_t ai_dma_bytes_left_ = 0;
     bool pending_init_mail_ = false;
+    bool awaiting_start_vector_ = false;
 };
 
 } // namespace sportscompiled::hw

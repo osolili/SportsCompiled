@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 
 #include "hw/dsp_controller.h"
@@ -30,6 +31,10 @@ public:
 
     static constexpr uint32_t kRegHollywoodPpcIrqFlag = 0xCD000030u;
     static constexpr uint32_t kRegHollywoodPpcIrqMask = 0xCD000034u;
+    static constexpr uint32_t kRegHollywoodGpio1Base = 0xCD0000C0u;
+    static constexpr uint32_t kRegHollywoodGpio1End = 0xCD000100u;
+    static constexpr uint32_t kRegHollywoodGpio1AliasBase = 0xCD8000C0u;
+    static constexpr uint32_t kRegHollywoodGpio1AliasEnd = 0xCD800100u;
     static constexpr uint32_t kRegHollywoodDiFlags = 0xCD800180u;
     static constexpr uint32_t kRegHollywoodGpio2Dir = 0xCD8001CCu;
     static constexpr uint32_t kRegHollywoodGpio2In = 0xCD8001D0u;
@@ -126,6 +131,7 @@ private:
     uint32_t hollywood_di_flags_ = 0;
     uint32_t hollywood_gpio2_dir_ = 0;
     uint32_t hollywood_gpio2_in_ = 0;
+    std::array<uint32_t, 16> hollywood_gpio1_{};
     uint32_t ai_control_ = 0;
 };
 

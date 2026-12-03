@@ -172,6 +172,20 @@ void TestInterruptControllerAggregation() {
     assert(controllers.Write32(InterruptControllers::kRegIpcPpcCtrl, 56u));
     assert(controllers.Read32(InterruptControllers::kRegIpcPpcCtrl, ipc_val));
     assert(ipc_val == 56u);
+
+    // Hollywood GPIO1BOUT (WPAD sensor bar bit 8 = 0x100) + ACR 0xCD8000xx alias.
+    uint32_t gpio1 = 0;
+    assert(controllers.Write32(0xCD0000C0u, 0x100u));
+    assert(controllers.Read32(0xCD0000C0u, gpio1));
+    assert(gpio1 == 0x100u);
+    assert(controllers.Write32(0xCD8000C4u, 0x4000u));
+    assert(controllers.Read32(0xCD0000C4u, gpio1));
+    assert(gpio1 == 0x4000u);
+
+    uint32_t cp_val = 0;
+    assert(pi.Write32(ProcessorInterface::kRegCpFifoWrite, 0x01234560u));
+    assert(pi.Read32(ProcessorInterface::kRegCpFifoWrite, cp_val));
+    assert(cp_val == 0x01234560u);
 }
 
 } // namespace

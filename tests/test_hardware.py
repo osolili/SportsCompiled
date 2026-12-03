@@ -36,14 +36,16 @@ def find_cxx():
 
 
 class HardwareTests(unittest.TestCase):
-    def run_cpp_test(self, name, sources):
+    def run_cpp_test(self, name, sources, extra_includes=()):
         cxx = find_cxx()
         if cxx is None:
             self.skipTest("no C++ compiler found")
 
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / name
-            cmd = [cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", f"-I{RUNTIME}"]
+            base_flags = ["-Wall", "-Wextra", "-Werror", f"-I{RUNTIME}"]
+            for inc in extra_includes:
+                base_flags.append(f"-I{inc}")
             gcc_install_dir = os.environ.get("GCC_INSTALL_DIR")
             if not gcc_install_dir:
                 local_gcc = (
@@ -60,12 +62,26 @@ class HardwareTests(unittest.TestCase):
                 if local_gcc.is_dir() and "third_party/gcc15" in cxx:
                     gcc_install_dir = str(local_gcc)
             if gcc_install_dir and "clang" in Path(cxx).name:
-                cmd.append(f"--gcc-install-dir={gcc_install_dir}")
-            cmd.extend([str(src) for src in sources])
-            cmd.extend(["-o", str(binary)])
+                base_flags.append(f"--gcc-install-dir={gcc_install_dir}")
 
-            compile_result = subprocess.run(cmd, capture_output=True, text=True)
-            self.assertEqual(compile_result.returncode, 0, compile_result.stderr)
+            objects = []
+            for idx, src in enumerate(sources):
+                src_path = Path(src)
+                obj_path = Path(directory) / f"{idx}_{src_path.stem}.o"
+                if src_path.suffix == ".c":
+                    compile_cmd = [cxx, "-x", "c", "-std=c11", *base_flags, "-c", str(src_path), "-o", str(obj_path)]
+                else:
+                    compile_cmd = [cxx, "-std=c++20", *base_flags, "-c", str(src_path), "-o", str(obj_path)]
+                res = subprocess.run(compile_cmd, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                objects.append(str(obj_path))
+
+            link_cmd = [cxx]
+            if gcc_install_dir and "clang" in Path(cxx).name:
+                link_cmd.append(f"--gcc-install-dir={gcc_install_dir}")
+            link_cmd.extend([*objects, "-o", str(binary)])
+            link_result = subprocess.run(link_cmd, capture_output=True, text=True)
+            self.assertEqual(link_result.returncode, 0, link_result.stderr)
 
             run_result = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(run_result.returncode, 0, run_result.stderr)
@@ -100,6 +116,7 @@ class HardwareTests(unittest.TestCase):
             [
                 TESTS_DIR / "test_dsp_mi.cpp",
                 RUNTIME / "hw" / "processor_interface.cpp",
+                RUNTIME / "hw" / "audio_interface.cpp",
                 RUNTIME / "hw" / "dsp_controller.cpp",
                 RUNTIME / "hw" / "mi_controller.cpp",
             ],
@@ -110,7 +127,34 @@ class HardwareTests(unittest.TestCase):
             "test_ios_hle",
             [
                 TESTS_DIR / "test_ios_hle.cpp",
+                RUNTIME / "hle" / "bt_hci_device.cpp",
                 RUNTIME / "hle" / "ios_kernel.cpp",
+            ],
+        )
+
+    def test_video_and_gx_interfaces(self):
+        self.run_cpp_test(
+            "test_video_gx",
+            [
+                TESTS_DIR / "test_video_gx.cpp",
+                RUNTIME / "hw" / "processor_interface.cpp",
+                RUNTIME / "hw" / "video_interface.cpp",
+                RUNTIME / "hw" / "gx_interface.cpp",
+            ],
+        )
+
+    def test_host_context_fibers(self):
+        wiicompiled_rt = ROOT / "third_party" / "wiicompiled" / "runtime"
+        self.run_cpp_test(
+            "test_host_context",
+            [
+                TESTS_DIR / "test_host_context.cpp",
+                wiicompiled_rt / "src" / "host_context.cpp",
+                wiicompiled_rt / "third_party" / "libco" / "libco.c",
+            ],
+            extra_includes=[
+                wiicompiled_rt / "include",
+                wiicompiled_rt / "third_party" / "libco",
             ],
         )
 

@@ -1,3 +1,4 @@
+#include "hw/audio_interface.h"
 #include "hw/dsp_controller.h"
 #include "hw/mi_controller.h"
 #include "hw/processor_interface.h"
@@ -7,6 +8,7 @@
 
 namespace {
 
+using sportscompiled::hw::AudioInterface;
 using sportscompiled::hw::DspController;
 using sportscompiled::hw::MiController;
 using sportscompiled::hw::ProcessorInterface;
@@ -61,6 +63,20 @@ void TestDspBootSequenceAndAramDma() {
     assert(mbox_lo == 0u);
     assert(dsp.Read16(DspController::kRegCpuMboxHi, mbox_hi));
     assert((mbox_hi & DspController::kCpuMboxStatusBit) == 0u);
+
+    // RVL SDK DSPInit sequence (set kCsrRes, then clear HALT) and __DSP_boot_task mail.
+    dsp.Reset();
+    assert(pi.Write32(ProcessorInterface::kRegInterruptMask, ProcessorInterface::kIntDsp));
+    assert(dsp.Write16(DspController::kRegCsr, DspController::kCsrRes | DspController::kCsrDspIntMask));
+    assert(dsp.Write16(DspController::kRegCsr, DspController::kCsrDspIntMask));
+    assert(dsp.Read16(DspController::kRegCpuMboxHi, mbox_hi));
+    assert(mbox_hi == static_cast<uint16_t>(DspController::kDspInitDoneMail >> 16));
+    assert(dsp.Read16(DspController::kRegCpuMboxLo, mbox_lo));
+    assert(dsp.Write32(DspController::kRegDspMboxHi, 0x80F3D001u));
+    assert(dsp.Write32(DspController::kRegDspMboxHi, 0x00000010u));
+    assert(pi.PendingInterrupts() == ProcessorInterface::kIntDsp);
+    assert(dsp.Read16(DspController::kRegCpuMboxHi, mbox_hi));
+    assert(mbox_hi == static_cast<uint16_t>(DspController::kDspInitDoneMail >> 16));
 }
 
 void TestMiProtectionAndInterrupts() {
@@ -83,10 +99,38 @@ void TestMiProtectionAndInterrupts() {
     assert(!pi.HasPendingInterrupt());
 }
 
+void TestAudioInterfaceAndDspAiDma() {
+    ProcessorInterface pi;
+    AudioInterface ai(pi);
+    DspController dsp(pi);
+
+    // PSTAT enables AISCNT increment on reads; SCRESET resets counter.
+    assert(ai.Write32(0xCD006C00u, AudioInterface::kAicrPstat));
+    uint32_t s0 = 0;
+    uint32_t s1 = 0;
+    assert(ai.Read32(0xCD006C08u, s0));
+    assert(ai.Read32(0xCD806C08u, s1));
+    assert(s1 == s0 + 1u);
+
+    assert(ai.Write32(0xCD006C00u, AudioInterface::kAicrScReset | AudioInterface::kAicrPstat));
+    uint32_t aicr = 0;
+    assert(ai.Read32(0xCC006C00u, aicr));
+    assert((aicr & AudioInterface::kAicrScReset) != 0u);
+
+    // DSP AI-DMA start/CSR/bytes-left + Hollywood 0xCD005000 alias.
+    assert(dsp.Write16(DspController::kRegAiDmaStartHi, 0x0123u));
+    assert(dsp.Write16(DspController::kRegAiDmaStartLo, 0x4560u));
+    assert(dsp.Write16(DspController::kRegAiDmaCsr, 0x8040u));
+    uint16_t left = 0;
+    assert(dsp.Read16(0xCD00503Au, left));
+    assert(left == 0x0040u);
+}
+
 } // namespace
 
 int main() {
     TestDspBootSequenceAndAramDma();
     TestMiProtectionAndInterrupts();
+    TestAudioInterfaceAndDspAiDma();
     return 0;
 }

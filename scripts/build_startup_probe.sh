@@ -33,17 +33,22 @@ if [[ ! -s "$generated/data_sections_init_blobs.S" ]]; then
 fi
 
 flags=(-std=c++20 -O1 -march=x86-64-v3 -fno-fast-math -ffp-contract=off
-       -ffunction-sections -fdata-sections -Iruntime "-I$runtime/include")
+       -ffunction-sections -fdata-sections -Iruntime "-I$runtime/include"
+       "-I$runtime/third_party/libco")
 if [[ -n ${GCC_INSTALL_DIR:-} ]]; then
     flags+=("--gcc-install-dir=$GCC_INSTALL_DIR")
 fi
 
 sources=("$probe/probe.cpp" "runtime/hw/processor_interface.cpp"
-         "runtime/hw/interrupt_controllers.cpp" "runtime/hw/dsp_controller.cpp"
-         "runtime/hw/mi_controller.cpp" "runtime/hw/exi_controller.cpp"
-         "runtime/hw/si_controller.cpp" "runtime/hw/wii_boot_state.cpp"
-         "runtime/hle/exi_hle.cpp" "runtime/hle/ios_kernel.cpp"
-         "runtime/hle/ios_hle.cpp"
+         "runtime/hw/interrupt_controllers.cpp" "runtime/hw/audio_interface.cpp"
+         "runtime/hw/dsp_controller.cpp" "runtime/hw/mi_controller.cpp"
+         "runtime/hw/exi_controller.cpp" "runtime/hw/si_controller.cpp" "runtime/hw/video_interface.cpp"
+         "runtime/hw/gx_interface.cpp" "runtime/hw/wii_boot_state.cpp"
+         "runtime/hle/bt_hci_device.cpp" "runtime/hle/exi_hle.cpp"
+         "runtime/hle/ios_kernel.cpp" "runtime/hle/ios_hle.cpp"
+         "runtime/hle/os_alarm_hle.cpp" "runtime/hle/os_thread_hle.cpp"
+         "runtime/hle/vi_hle.cpp"
+         "$runtime/src/host_context.cpp" "$runtime/third_party/libco/libco.c"
          "$runtime/src/ppc_helpers.cpp" "$runtime/src/fpu_helpers.cpp"
          "$runtime/src/ppc_quantized.cpp"
          "$generated/data_sections_init.cpp" "$generated/data_sections_init_blobs.S")
@@ -96,6 +101,12 @@ if (( ${#compile_jobs[@]} > 0 )); then
         flags=("${@:1:$#-2}")
         if [[ $src == *.S ]]; then
             "$cxx" -c "$src" -o "$obj"
+        elif [[ $src == *.c ]]; then
+            c_flags=()
+            for f in "${flags[@]}"; do
+                [[ $f == -std=* ]] || c_flags+=("$f")
+            done
+            "$cxx" -x c -std=c11 "${c_flags[@]}" -c "$src" -o "$obj"
         else
             "$cxx" "${flags[@]}" -c "$src" -o "$obj"
         fi
@@ -115,9 +126,9 @@ if [[ ${1:-} == --check ]]; then
     timeout 15s "$output/startup-probe" > "$trace" 2>&1 || status=$?
     if [[ $status != 20 ]] ||
         ! grep -Fxq '[probe] entering translated Wii Sports startup at 0x80006124' "$trace" ||
-        ! grep -Fxq '[probe] translated target not linked into probe at 0x80183ee4 (guest function 0x80006124)' "$trace"; then
+        ! grep -Fxq '[probe] translated target not linked into probe at 0x801838f8 (guest function 0x80183ee4)' "$trace"; then
         printf 'Startup did not reach the expected checkpoint (exit %s); see %s.\n' "$status" "$trace" >&2
         exit 1
     fi
-    printf '%s\n' 'Startup checkpoint verified: __start completed OSInit and __init_user and reached main.'
+    printf '%s\n' 'Startup checkpoint verified: main (0x80183ee4) completed framework init and reached mainLoop (0x801838f8).'
 fi

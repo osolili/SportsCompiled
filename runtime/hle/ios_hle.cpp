@@ -72,6 +72,27 @@ bool IosHle::WriteGuestBytes(uint32_t address, const uint8_t* src, size_t length
     return true;
 }
 
+void IosHle::PumpBoundCallbacks(CpuContext* ctx) {
+    if (instance_ == nullptr || instance_->pumping_) {
+        return;
+    }
+    instance_->pumping_ = true;
+    BtAsyncCompletion completion{};
+    while (instance_->kernel_.PopPendingCompletion(completion)) {
+        if (completion.callback == 0u) {
+            continue;
+        }
+        const uint32_t saved_lr = ctx->lr;
+        const uint32_t saved_ctr = ctx->ctr;
+        ctx->gpr[3] = static_cast<uint32_t>(completion.result);
+        ctx->gpr[4] = completion.callback_arg;
+        InvokeIndirectCpu(completion.callback, ctx);
+        ctx->lr = saved_lr;
+        ctx->ctr = saved_ctr;
+    }
+    instance_->pumping_ = false;
+}
+
 void IosHle::CompleteAsync(CpuContext* ctx, uint32_t callback, uint32_t callback_arg,
                            const IosKernel::RequestOutcome& outcome) {
     if (outcome.ios_return < 0) {
@@ -112,6 +133,7 @@ void IosHle::InvokeCloseAsync(CpuContext* ctx) {
         .invoke_callback = true,
     };
     CompleteAsync(ctx, ctx->gpr[4], ctx->gpr[5], outcome);
+    PumpBoundCallbacks(ctx);
 }
 
 void IosHle::InvokeClose(CpuContext* ctx) {
@@ -184,10 +206,12 @@ void IosHle::InvokeIoctl(CpuContext* ctx) {
 }
 
 void IosHle::InvokeIoctlvAsync(CpuContext* ctx) {
+    const uint32_t callback = ctx->gpr[8];
+    const uint32_t callback_arg = ctx->gpr[9];
     const auto outcome = instance_->kernel_.Ioctlv(
         static_cast<int32_t>(ctx->gpr[3]), ctx->gpr[4], ctx->gpr[5], ctx->gpr[6],
-        ctx->gpr[7]);
-    CompleteAsync(ctx, ctx->gpr[8], ctx->gpr[9], outcome);
+        ctx->gpr[7], callback, callback_arg, true);
+    CompleteAsync(ctx, callback, callback_arg, outcome);
 }
 
 void IosHle::InvokeIoctlv(CpuContext* ctx) {

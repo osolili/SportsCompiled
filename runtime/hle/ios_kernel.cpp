@@ -90,6 +90,8 @@ void IosKernel::Reset() {
     sysconf_ = BuildDefaultSysconf();
     setting_txt_ = BuildDefaultSettingTxt();
     stm_event_registered_ = false;
+    bt_hci_.Reset();
+    pending_completions_.clear();
 }
 
 std::vector<uint8_t> IosKernel::BuildDefaultSysconf() {
@@ -289,6 +291,9 @@ int32_t IosKernel::OpenPath(const std::string& path, uint32_t mode) noexcept {
         device = Device::NetKdRequest;
     } else if (path == "/dev/net/kd/time") {
         device = Device::NetKdTime;
+    } else if (path == "/dev/usb/oh1/57e/305") {
+        device = Device::UsbOh1Bt;
+        bt_hci_.Open();
     } else if (FindVirtualFile(path) != nullptr) {
         if ((mode & 2u) != 0) {
             return kResultAccessInternal;
@@ -311,6 +316,13 @@ int32_t IosKernel::Close(int32_t fd) noexcept {
     FdSlot* slot = GetSlot(fd);
     if (slot == nullptr) {
         return kResultInvalidInternal;
+    }
+    if (slot->device == Device::UsbOh1Bt) {
+        std::vector<BtAsyncCompletion> cancelled;
+        bt_hci_.Close(cancelled);
+        for (const auto& entry : cancelled) {
+            pending_completions_.push_back(entry);
+        }
     }
     *slot = FdSlot{};
     return kResultOk;
@@ -402,6 +414,7 @@ IosKernel::RequestOutcome IosKernel::Ioctl(int32_t fd, uint32_t cmd, uint32_t in
     case Device::NetKdTime:
         return HandleNetKdTime(cmd, out_addr, out_len);
     case Device::Es:
+    case Device::UsbOh1Bt:
     case Device::Unused:
         break;
     }
@@ -411,7 +424,9 @@ IosKernel::RequestOutcome IosKernel::Ioctl(int32_t fd, uint32_t cmd, uint32_t in
 }
 
 IosKernel::RequestOutcome IosKernel::Ioctlv(int32_t fd, uint32_t cmd, uint32_t in_count,
-                                            uint32_t out_count, uint32_t vectors_addr) noexcept {
+                                            uint32_t out_count, uint32_t vectors_addr,
+                                            uint32_t callback, uint32_t callback_arg,
+                                            bool async) noexcept {
     const FdSlot* slot = GetSlot(fd);
     if (slot == nullptr) {
         return {kResultInvalidInternal, kResultInvalidInternal, true};
@@ -422,9 +437,29 @@ IosKernel::RequestOutcome IosKernel::Ioctlv(int32_t fd, uint32_t cmd, uint32_t i
     if (slot->device == Device::Es) {
         return HandleEsIoctlv(cmd, in_count, out_count, vectors_addr);
     }
+    if (slot->device == Device::UsbOh1Bt) {
+        std::vector<BtAsyncCompletion> cancelled;
+        const BtGuestMemory bt_mem{memory_.user_data, memory_.read_bytes, memory_.write_bytes};
+        const auto outcome = bt_hci_.Ioctlv(cmd, in_count, out_count, vectors_addr, callback,
+                                            callback_arg, async, bt_mem, cancelled);
+        for (const auto& entry : cancelled) {
+            pending_completions_.push_back(entry);
+        }
+        return {outcome.ios_return, outcome.callback_result, outcome.invoke_callback};
+    }
     std::fprintf(stderr, "[ios] unsupported ioctlv fd=%d (%s) cmd=0x%x in=%u out=%u\n",
                  fd, slot->path.c_str(), cmd, in_count, out_count);
     return {kResultInvalidInternal, kResultInvalidInternal, true};
+}
+
+bool IosKernel::PopPendingCompletion(BtAsyncCompletion& out) noexcept {
+    if (!pending_completions_.empty()) {
+        out = pending_completions_.front();
+        pending_completions_.pop_front();
+        return true;
+    }
+    const BtGuestMemory bt_mem{memory_.user_data, memory_.read_bytes, memory_.write_bytes};
+    return bt_hci_.PopReadyCompletion(out, bt_mem);
 }
 
 IosKernel::RequestOutcome IosKernel::HandleStmImmediate(uint32_t cmd) noexcept {

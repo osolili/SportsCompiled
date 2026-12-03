@@ -12,6 +12,7 @@ void InterruptControllers::Reset() noexcept {
     hollywood_di_flags_ = 0;
     hollywood_gpio2_dir_ = 0;
     hollywood_gpio2_in_ = 0;
+    hollywood_gpio1_.fill(0u);
     ai_control_ = 0;
     dsp_.Reset();
     mi_.Reset();
@@ -31,6 +32,15 @@ bool InterruptControllers::Write16(uint32_t address, uint16_t value) noexcept {
 bool InterruptControllers::Read32(uint32_t address, uint32_t& out_value) noexcept {
     if (pi_.Read32(address, out_value) || dsp_.Read32(address, out_value) ||
         exi_.Read32(address, out_value)) {
+        return true;
+    }
+    const uint32_t gpio1_addr =
+        (address >= kRegHollywoodGpio1AliasBase && address < kRegHollywoodGpio1AliasEnd)
+            ? (address - 0x00800000u)
+            : address;
+    if (gpio1_addr >= kRegHollywoodGpio1Base && gpio1_addr < kRegHollywoodGpio1End &&
+        (gpio1_addr & 3u) == 0u) {
+        out_value = hollywood_gpio1_[(gpio1_addr - kRegHollywoodGpio1Base) / 4u];
         return true;
     }
     switch (address) {
@@ -72,6 +82,15 @@ bool InterruptControllers::Read32(uint32_t address, uint32_t& out_value) noexcep
 bool InterruptControllers::Write32(uint32_t address, uint32_t value) noexcept {
     if (pi_.Write32(address, value) || dsp_.Write32(address, value) ||
         exi_.Write32(address, value)) {
+        return true;
+    }
+    const uint32_t gpio1_addr =
+        (address >= kRegHollywoodGpio1AliasBase && address < kRegHollywoodGpio1AliasEnd)
+            ? (address - 0x00800000u)
+            : address;
+    if (gpio1_addr >= kRegHollywoodGpio1Base && gpio1_addr < kRegHollywoodGpio1End &&
+        (gpio1_addr & 3u) == 0u) {
+        hollywood_gpio1_[(gpio1_addr - kRegHollywoodGpio1Base) / 4u] = value;
         return true;
     }
     switch (address) {

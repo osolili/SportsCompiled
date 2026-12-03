@@ -190,11 +190,77 @@ void TestEsAndDiDevices() {
     assert(mem.ReadBe32(0x80330104u) == 0x20060526u);
 }
 
+void TestBluetoothOh1HciDevice() {
+    MockMemory mem;
+    IosKernel ios;
+    ios.SetGuestMemory(mem.Interface());
+
+    mem.WriteString(0x80400000u, "/dev/usb/oh1/57e/305");
+    const int32_t bt_fd = ios.Open(0x80400000u, 0u);
+    assert(bt_fd >= 0);
+
+    // Arm async interrupt read on endpoint 0x81 before any HCI command runs.
+    mem.bytes[0x80410000u] = 0x81u;
+    mem.bytes[0x80410020u] = 0x00u;
+    mem.bytes[0x80410021u] = 0x40u; // length = 64 (BE16)
+    mem.WriteBe32(0x80420000u, 0x80410000u);
+    mem.WriteBe32(0x80420004u, 1u);
+    mem.WriteBe32(0x80420008u, 0x80410020u);
+    mem.WriteBe32(0x8042000Cu, 2u);
+    mem.WriteBe32(0x80420010u, 0x80430000u);
+    mem.WriteBe32(0x80420014u, 64u);
+    const auto intr_arm = ios.Ioctlv(bt_fd, 2u, 2u, 1u, 0x80420000u, 0x80112233u, 0xCAFEu, true);
+    assert(intr_arm.ios_return == IosKernel::kResultOk);
+    assert(!intr_arm.invoke_callback);
+
+    // Send HCI Read_BD_ADDR (opcode 0x1009, 3 bytes) over USB control transfer (cmd 0).
+    mem.bytes[0x80410100u] = 0x20u; // bmRequestType
+    mem.bytes[0x80410110u] = 0x03u; // wLength = 3 (LE16)
+    mem.bytes[0x80410111u] = 0x00u;
+    mem.bytes[0x80410200u] = 0x09u;
+    mem.bytes[0x80410201u] = 0x10u;
+    mem.bytes[0x80410202u] = 0x00u;
+    mem.WriteBe32(0x80420100u, 0x80410100u);
+    mem.WriteBe32(0x80420104u, 1u);
+    mem.WriteBe32(0x80420120u, 0x80410110u);
+    mem.WriteBe32(0x80420124u, 2u);
+    mem.WriteBe32(0x80420130u, 0x80410200u);
+    mem.WriteBe32(0x80420134u, 3u);
+    const auto ctrl_res = ios.Ioctlv(bt_fd, 0u, 6u, 1u, 0x80420100u, 0x80445566u, 0xBEEFu, true);
+    assert(ctrl_res.ios_return == IosKernel::kResultOk);
+    assert(!ctrl_res.invoke_callback);
+
+    sportscompiled::hle::BtAsyncCompletion completion{};
+    assert(ios.PopPendingCompletion(completion));
+    assert(completion.callback == 0x80445566u);
+    assert(completion.callback_arg == 0xBEEFu);
+    assert(completion.result == 3);
+
+    assert(ios.PopPendingCompletion(completion));
+    assert(completion.callback == 0x80112233u);
+    assert(completion.callback_arg == 0xCAFEu);
+    assert(completion.result == 12); // HCI Command Complete (5) + status (1) + BD_ADDR (6)
+    assert(mem.At(0x80430000u) == 0x0Eu);
+    assert(mem.At(0x80430003u) == 0x09u);
+    assert(mem.At(0x80430004u) == 0x10u);
+    assert(mem.At(0x80430005u) == 0x00u);
+
+    // Arm another read then verify Close cancels it cleanly.
+    const auto intr_arm2 = ios.Ioctlv(bt_fd, 2u, 2u, 1u, 0x80420000u, 0x80998877u, 0xDEADu, true);
+    assert(!intr_arm2.invoke_callback);
+    assert(ios.Close(bt_fd) == IosKernel::kResultOk);
+    assert(ios.PopPendingCompletion(completion));
+    assert(completion.callback == 0x80998877u);
+    assert(completion.callback_arg == 0xDEADu);
+    assert(completion.result == IosKernel::kResultInvalidInternal);
+}
+
 } // namespace
 
 int main() {
     TestStmEventHoldAndDevices();
     TestVirtualSysconfSettingTxtAndPlayRecord();
     TestEsAndDiDevices();
+    TestBluetoothOh1HciDevice();
     return 0;
 }

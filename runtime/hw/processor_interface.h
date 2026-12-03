@@ -14,6 +14,9 @@ public:
 
     static constexpr uint32_t kRegInterruptCause = 0xCC003000u;
     static constexpr uint32_t kRegInterruptMask = 0xCC003004u;
+    static constexpr uint32_t kRegCpFifoBase = 0xCC00300Cu;
+    static constexpr uint32_t kRegCpFifoEnd = 0xCC003010u;
+    static constexpr uint32_t kRegCpFifoWrite = 0xCC003014u;
     static constexpr uint32_t kRegResetCode = 0xCC003024u;
 
     // PI_INTSR / PI_INTMR interrupt bits (0..14).
@@ -38,6 +41,7 @@ public:
     static constexpr uint32_t kResetSwitchState = 1u << 16;
 
     using PendingInterruptCallback = void (*)(bool pending, void* user_data);
+    using MirrorWriteCallback = void (*)(uint32_t address, uint32_t value, void* user_data);
 
     void Reset() noexcept;
 
@@ -59,17 +63,24 @@ public:
 
     void SetPendingInterruptCallback(PendingInterruptCallback callback,
                                      void* user_data = nullptr) noexcept;
+    void SetMirrorWriteCallback(MirrorWriteCallback callback, void* user_data = nullptr) noexcept;
 
 private:
     void UpdatePendingInterrupt() noexcept;
+    void SyncMirror(uint32_t address, uint32_t value) const noexcept;
 
     uint32_t interrupt_cause_ = 0;
     uint32_t interrupt_mask_ = 0;
+    uint32_t cp_fifo_base_ = 0;
+    uint32_t cp_fifo_end_ = 0;
+    uint32_t cp_fifo_write_ = 0;
     uint32_t reset_code_ = 0;
     bool reset_switch_pressed_ = false;
     bool interrupt_pending_ = false;
     PendingInterruptCallback pending_callback_ = nullptr;
     void* pending_callback_user_data_ = nullptr;
+    MirrorWriteCallback mirror_callback_ = nullptr;
+    void* mirror_user_data_ = nullptr;
 };
 
 } // namespace sportscompiled::hw

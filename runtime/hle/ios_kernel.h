@@ -3,8 +3,11 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <string>
 #include <vector>
+
+#include "hle/bt_hci_device.h"
 
 namespace sportscompiled::hle {
 
@@ -45,6 +48,7 @@ public:
         Di,
         NetKdRequest,
         NetKdTime,
+        UsbOh1Bt,
         VirtualFile,
     };
 
@@ -71,7 +75,10 @@ public:
     RequestOutcome Ioctl(int32_t fd, uint32_t cmd, uint32_t in_addr, uint32_t in_len,
                          uint32_t out_addr, uint32_t out_len) noexcept;
     RequestOutcome Ioctlv(int32_t fd, uint32_t cmd, uint32_t in_count, uint32_t out_count,
-                          uint32_t vectors_addr) noexcept;
+                          uint32_t vectors_addr, uint32_t callback = 0u,
+                          uint32_t callback_arg = 0u, bool async = false) noexcept;
+
+    bool PopPendingCompletion(BtAsyncCompletion& out) noexcept;
 
     static std::vector<uint8_t> BuildDefaultSysconf();
     static std::vector<uint8_t> BuildDefaultSettingTxt();
@@ -118,6 +125,8 @@ private:
     std::vector<uint8_t> sysconf_;
     std::vector<uint8_t> setting_txt_;
     bool stm_event_registered_ = false;
+    BtHciDevice bt_hci_{};
+    std::deque<BtAsyncCompletion> pending_completions_{};
 };
 
 } // namespace sportscompiled::hle
