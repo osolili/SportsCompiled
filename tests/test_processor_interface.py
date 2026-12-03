@@ -1,0 +1,80 @@
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT / "runtime"
+CPP_TEST = Path(__file__).resolve().parent / "test_processor_interface.cpp"
+SOURCES = [
+    CPP_TEST,
+    RUNTIME / "hw" / "processor_interface.cpp",
+    RUNTIME / "hw" / "interrupt_controllers.cpp",
+]
+
+
+def find_cxx():
+    env_cxx = os.environ.get("CXX")
+    if env_cxx:
+        return env_cxx
+    for candidate in ("clang++", "clang++-21", "g++"):
+        found = shutil.which(candidate)
+        if found:
+            return found
+    local_clang = (
+        ROOT
+        / "third_party"
+        / "gcc15"
+        / "root"
+        / "usr"
+        / "lib"
+        / "llvm-21"
+        / "bin"
+        / "clang++"
+    )
+    if local_clang.is_file():
+        return str(local_clang)
+    return None
+
+
+class ProcessorInterfaceTests(unittest.TestCase):
+    def test_processor_interface_and_interrupt_controllers(self):
+        cxx = find_cxx()
+        if cxx is None:
+            self.skipTest("no C++ compiler found")
+
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "test_processor_interface"
+            cmd = [cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", f"-I{RUNTIME}"]
+            gcc_install_dir = os.environ.get("GCC_INSTALL_DIR")
+            if not gcc_install_dir:
+                local_gcc = (
+                    ROOT
+                    / "third_party"
+                    / "gcc15"
+                    / "root"
+                    / "usr"
+                    / "lib"
+                    / "gcc"
+                    / "x86_64-linux-gnu"
+                    / "15"
+                )
+                if local_gcc.is_dir() and "third_party/gcc15" in cxx:
+                    gcc_install_dir = str(local_gcc)
+            if gcc_install_dir and "clang" in Path(cxx).name:
+                cmd.append(f"--gcc-install-dir={gcc_install_dir}")
+            cmd.extend([str(src) for src in SOURCES])
+            cmd.extend(["-o", str(binary)])
+
+            compile_result = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(compile_result.returncode, 0, compile_result.stderr)
+
+            run_result = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(run_result.returncode, 0, run_result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

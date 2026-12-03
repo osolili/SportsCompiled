@@ -33,12 +33,14 @@ if [[ ! -s "$generated/data_sections_init_blobs.S" ]]; then
 fi
 
 flags=(-std=c++20 -O1 -march=x86-64-v3 -fno-fast-math -ffp-contract=off
-       -ffunction-sections -fdata-sections "-I$runtime/include")
+       -ffunction-sections -fdata-sections -Iruntime "-I$runtime/include")
 if [[ -n ${GCC_INSTALL_DIR:-} ]]; then
     flags+=("--gcc-install-dir=$GCC_INSTALL_DIR")
 fi
 
-sources=("$probe/probe.cpp" "$runtime/src/ppc_helpers.cpp" "$runtime/src/fpu_helpers.cpp"
+sources=("$probe/probe.cpp" "runtime/hw/processor_interface.cpp"
+         "runtime/hw/interrupt_controllers.cpp"
+         "$runtime/src/ppc_helpers.cpp" "$runtime/src/fpu_helpers.cpp"
          "$runtime/src/ppc_quantized.cpp"
          "$generated/data_sections_init.cpp" "$generated/data_sections_init_blobs.S")
 pattern='^PROBE_FUNCTION\([A-F0-9]{8}, (func_[A-F0-9]{8})\)'
@@ -62,9 +64,9 @@ if [[ ${1:-} == --check ]]; then
     timeout 15s "$output/startup-probe" > "$trace" 2>&1 || status=$?
     if [[ $status != 20 ]] ||
         ! grep -Fxq '[probe] entering translated Wii Sports startup at 0x80006124' "$trace" ||
-        ! grep -Fxq '[probe] unimplemented MMIO at 0xcc003004 (guest function 0x800f1930)' "$trace"; then
+        ! grep -Fxq '[probe] translated target not linked into probe at 0x800d8c44 (guest function 0x800ec818)' "$trace"; then
         printf 'Startup did not reach the expected checkpoint (exit %s); see %s.\n' "$status" "$trace" >&2
         exit 1
     fi
-    printf '%s\n' 'Startup checkpoint verified: __OSInterruptInit reached the PI interrupt-mask write.'
+    printf '%s\n' 'Startup checkpoint verified: OSInit progressed past __OSInterruptInit to EXIInit.'
 fi

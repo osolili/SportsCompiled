@@ -1,0 +1,104 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+
+#include "hw/processor_interface.h"
+
+namespace sportscompiled::hw {
+
+// Interrupt-control MMIO registers configured during OS interrupt setup
+// (__OSInterruptInit / SetInterruptMask) and aggregated into ProcessorInterface.
+class InterruptControllers {
+public:
+    // Hollywood PPC interrupt controller.
+    static constexpr uint32_t kRegHollywoodPpcIrqFlag = 0xCD000030u;
+    static constexpr uint32_t kRegHollywoodPpcIrqMask = 0xCD000034u;
+
+    // Memory Interface interrupt registers (16-bit).
+    static constexpr uint32_t kRegMiIntMask = 0xCC00401Cu;
+    static constexpr uint32_t kRegMiIntCause = 0xCC00401Eu;
+    static constexpr uint16_t kMiInterruptBitsMask = 0x001Fu;
+
+    // DSP Control/Status register (16-bit).
+    static constexpr uint32_t kRegDspCsr = 0xCC00500Au;
+    static constexpr uint16_t kDspCsrPiInt = 1u << 1;
+    static constexpr uint16_t kDspCsrHalt = 1u << 2;
+    static constexpr uint16_t kDspCsrAidInt = 1u << 3;
+    static constexpr uint16_t kDspCsrAidIntMask = 1u << 4;
+    static constexpr uint16_t kDspCsrArInt = 1u << 5;
+    static constexpr uint16_t kDspCsrArIntMask = 1u << 6;
+    static constexpr uint16_t kDspCsrDspInt = 1u << 7;
+    static constexpr uint16_t kDspCsrDspIntMask = 1u << 8;
+    static constexpr uint16_t kDspCsrW1cBits =
+        kDspCsrAidInt | kDspCsrArInt | kDspCsrDspInt;
+    static constexpr uint16_t kDspCsrWritableBits =
+        kDspCsrPiInt | kDspCsrHalt | kDspCsrAidIntMask | kDspCsrArIntMask |
+        kDspCsrDspIntMask;
+
+    // Audio Interface Control register (32-bit).
+    static constexpr uint32_t kRegAiControl = 0xCD006C00u;
+    static constexpr uint32_t kAiPstat = 1u << 0;
+    static constexpr uint32_t kAiAfr = 1u << 1;
+    static constexpr uint32_t kAiIntMask = 1u << 2;
+    static constexpr uint32_t kAiInt = 1u << 3;
+    static constexpr uint32_t kAiIntValid = 1u << 4;
+    static constexpr uint32_t kAiSampleCounterReset = 1u << 5;
+    static constexpr uint32_t kAiSampleRate = 1u << 6;
+    static constexpr uint32_t kAiWritableBits =
+        kAiPstat | kAiAfr | kAiIntMask | kAiIntValid | kAiSampleRate;
+
+    // External Interface channel parameter registers (32-bit, channels 0..2).
+    static constexpr uint32_t kRegExi0Cpr = 0xCD006800u;
+    static constexpr uint32_t kRegExi1Cpr = 0xCD006814u;
+    static constexpr uint32_t kRegExi2Cpr = 0xCD006828u;
+    static constexpr uint32_t kExiCprExiIntMask = 1u << 0;
+    static constexpr uint32_t kExiCprExiInt = 1u << 1;
+    static constexpr uint32_t kExiCprTcIntMask = 1u << 2;
+    static constexpr uint32_t kExiCprTcInt = 1u << 3;
+    static constexpr uint32_t kExiCprExtIntMask = 1u << 10;
+    static constexpr uint32_t kExiCprExtInt = 1u << 11;
+    static constexpr uint32_t kExiCprExt = 1u << 12;
+    static constexpr uint32_t kExiCprRomDis = 1u << 13;
+    static constexpr uint32_t kExiCprW1cBits =
+        kExiCprExiInt | kExiCprTcInt | kExiCprExtInt;
+    static constexpr uint32_t kExiCprWritableBits =
+        kExiCprExiIntMask | kExiCprTcIntMask | 0x03F0u | kExiCprExtIntMask |
+        kExiCprRomDis;
+
+    explicit InterruptControllers(ProcessorInterface& pi) noexcept : pi_(pi) {}
+
+    void Reset() noexcept;
+
+    bool Read16(uint32_t address, uint16_t& out_value) const noexcept;
+    bool Write16(uint32_t address, uint16_t value) noexcept;
+
+    bool Read32(uint32_t address, uint32_t& out_value) const noexcept;
+    bool Write32(uint32_t address, uint32_t value) noexcept;
+
+    void RaiseHollywoodIrq(uint32_t flags) noexcept;
+    void RaiseMiInterrupt(uint16_t flags) noexcept;
+    void RaiseDspInterrupt(uint16_t flags) noexcept;
+    void RaiseAiInterrupt() noexcept;
+    void RaiseExiInterrupt(unsigned channel, uint32_t flags) noexcept;
+
+private:
+    void SyncHollywoodIrq() noexcept;
+    void SyncMiInterrupt() noexcept;
+    void SyncDspInterrupt() noexcept;
+    void SyncAiInterrupt() noexcept;
+    void SyncExiInterrupt() noexcept;
+
+    static bool ExiChannelForAddress(uint32_t address, unsigned& channel) noexcept;
+
+    ProcessorInterface& pi_;
+    uint32_t hollywood_irq_flag_ = 0;
+    uint32_t hollywood_irq_mask_ = 0;
+    uint16_t mi_intmr_ = 0;
+    uint16_t mi_intsr_ = 0;
+    uint16_t dsp_csr_ = 0;
+    uint32_t ai_control_ = 0;
+    std::array<uint32_t, 3> exi_cpr_{};
+};
+
+} // namespace sportscompiled::hw

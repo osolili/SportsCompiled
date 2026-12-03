@@ -1,4 +1,6 @@
 #include "guest_abi/guest_abi.h"
+#include "hw/interrupt_controllers.h"
+#include "hw/processor_interface.h"
 
 #include <bit>
 #include <csignal>
@@ -22,6 +24,9 @@ struct GuestRam {
 constexpr GuestRam kRam[] = {
     {Memory::kMem1CachedBase, Memory::kMem1Size},
 };
+
+sportscompiled::hw::ProcessorInterface g_pi;
+sportscompiled::hw::InterruptControllers g_interrupt_controllers{g_pi};
 
 [[noreturn]] void stop(const char* operation, uint32_t address) noexcept {
     std::fprintf(stderr, "[probe] %s at 0x%08x (guest function 0x%08x)\n",
@@ -167,12 +172,46 @@ uint8_t* Memory::GetPointer(uint32_t address, size_t length) {
 namespace MemoryInline {
 uintptr_t g_fullReadablePageBias[kPageCount]{};
 uint8_t Read8Slow(uint32_t address) { return read_ram<uint8_t>(address); }
-uint16_t Read16Slow(uint32_t address) { return read_ram<uint16_t>(address); }
-uint32_t Read32Slow(uint32_t address) { return read_ram<uint32_t>(address); }
+uint16_t Read16Slow(uint32_t address) {
+    if (IsMmioAddress(address)) {
+        uint16_t value = 0;
+        if (g_interrupt_controllers.Read16(address, value)) {
+            return value;
+        }
+        stop("unimplemented MMIO", address);
+    }
+    return read_ram<uint16_t>(address);
+}
+uint32_t Read32Slow(uint32_t address) {
+    if (IsMmioAddress(address)) {
+        uint32_t value = 0;
+        if (g_interrupt_controllers.Read32(address, value)) {
+            return value;
+        }
+        stop("unimplemented MMIO", address);
+    }
+    return read_ram<uint32_t>(address);
+}
 uint64_t Read64Slow(uint32_t address) { return read_ram<uint64_t>(address); }
 void Write8Slow(uint32_t address, uint8_t value) { write_ram(address, value); }
-void Write16Slow(uint32_t address, uint16_t value) { write_ram(address, value); }
-void Write32Slow(uint32_t address, uint32_t value) { write_ram(address, value); }
+void Write16Slow(uint32_t address, uint16_t value) {
+    if (IsMmioAddress(address)) {
+        if (g_interrupt_controllers.Write16(address, value)) {
+            return;
+        }
+        stop("unimplemented MMIO", address);
+    }
+    write_ram(address, value);
+}
+void Write32Slow(uint32_t address, uint32_t value) {
+    if (IsMmioAddress(address)) {
+        if (g_interrupt_controllers.Write32(address, value)) {
+            return;
+        }
+        stop("unimplemented MMIO", address);
+    }
+    write_ram(address, value);
+}
 
 template <typename T>
 T ReadResolvedFallback(uint32_t address) {

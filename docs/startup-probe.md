@@ -23,20 +23,26 @@ the libstdc++ toolchain files. The executable, its logs, and its temporary
 files stay in `work/rspe01_01/native-probe/`.
 
 The regression check passes only if the probe enters `__start` at
-`0x80006124` and stops at the `0xCC003004` write from `__OSInterruptInit`
-(`0x800F1930`). The address is the Processor Interface interrupt-mask
-register; see [Dolphin's register definitions](https://github.com/dolphin-emu/dolphin/blob/44f6a703cbf2c49cbb31264126afc28a0debd827/Source/Core/Core/HW/ProcessorInterface.h)
-and [handler](https://github.com/dolphin-emu/dolphin/blob/44f6a703cbf2c49cbb31264126afc28a0debd827/Source/Core/Core/HW/ProcessorInterface.cpp).
-This is the first unimplemented device access observed with the probe's
-minimal boot state. The probe does not fake a device response. A timeout,
-earlier missing function, or unrelated memory fault fails the check.
+`0x80006124`, runs through `__OSInterruptInit` (`0x800F1930`),
+`__OSContextInit` (`0x800EEF60`), and `__OSCacheInit` (`0x800EE5E8`), and
+stops at the unlinked `EXIInit` call (`0x800D8C44`) from `OSInit`
+(`0x800EC818`).
+
+The probe wires [the Processor Interface](../runtime/hw/processor_interface.h)
+(`0xCC003000` cause, `0xCC003004` mask, `0xCC003024` reset code) and
+[the startup interrupt-controller registers](../runtime/hw/interrupt_controllers.h)
+(Hollywood PPC IRQ, MI, DSP, AI, and EXI CPR) into the checked MMIO slow
+paths. Unimplemented MMIO registers and unlinked guest functions still fail
+immediately rather than faking device responses. A timeout, earlier missing
+function, or unrelated memory fault fails the check.
+
+Run `python3 -m unittest discover -s tests` to run the C++ Processor Interface
+and interrupt-controller unit tests alongside the Python converter tests.
 
 ## Next runtime goals
 
-1. Implement only the Processor Interface behavior needed by startup,
-   with tests for mask writes and pending-interrupt behavior. Re-run the
-   real DOL and verify execution progresses past `__OSInterruptInit`.
-2. Fill in the Wii boot state and remaining OS services on that path.
-   The next target is reaching the translated game's `main`, reliably.
-3. Bring up disc access, graphics, and audio far enough to reach the title
+1. Implement minimal EXI/SI/boot-state support and link the remaining `OSInit`
+   callees (`EXIInit`, `SIInit`, `__OSInitSram`, `__OSThreadInit`,
+   `__OSInitAudioSystem`, etc.) to reach the translated game's `main`, reliably.
+2. Bring up disc access, graphics, and audio far enough to reach the title
    screen. Phone-controller work comes after the core Wii Remote path works.
