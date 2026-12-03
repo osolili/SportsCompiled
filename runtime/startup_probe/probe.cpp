@@ -228,8 +228,15 @@ uint8_t* Memory::GetPointer(uint32_t address, size_t length) {
     return reinterpret_cast<uint8_t*>(kFlatBase + address);
 }
 
+namespace RecompMod {
+std::atomic<uint8_t> g_executableWriteGuardPages[kExecutableWriteGuardPageCount]{};
+} // namespace RecompMod
+
 namespace MemoryInline {
+PageEntry g_pageTable[kPageCount]{};
 uintptr_t g_fullReadablePageBias[kPageCount]{};
+uintptr_t g_fullWritablePageBias[kPageCount]{};
+const SparseWritablePageTable* g_sparseWritablePageTables[kPageCount]{};
 uint8_t Read8Slow(uint32_t address) { return read_ram<uint8_t>(address); }
 uint16_t Read16Slow(uint32_t address) {
     if (IsMmioAddress(address)) {

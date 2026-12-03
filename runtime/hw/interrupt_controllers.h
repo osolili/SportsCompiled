@@ -2,7 +2,9 @@
 
 #include <cstdint>
 
+#include "hw/dsp_controller.h"
 #include "hw/exi_controller.h"
+#include "hw/mi_controller.h"
 #include "hw/processor_interface.h"
 
 namespace sportscompiled::hw {
@@ -14,6 +16,9 @@ public:
     // Hollywood PPC interrupt controller.
     static constexpr uint32_t kRegHollywoodPpcIrqFlag = 0xCD000030u;
     static constexpr uint32_t kRegHollywoodPpcIrqMask = 0xCD000034u;
+    static constexpr uint32_t kRegHollywoodDiFlags = 0xCD800180u;
+    static constexpr uint32_t kRegHollywoodGpio2Dir = 0xCD8001CCu;
+    static constexpr uint32_t kRegHollywoodGpio2In = 0xCD8001D0u;
 
     // Memory Interface interrupt registers (16-bit).
     static constexpr uint32_t kRegMiIntMask = 0xCC00401Cu;
@@ -67,17 +72,21 @@ public:
         kExiCprRomDis;
 
     explicit InterruptControllers(ProcessorInterface& pi) noexcept
-        : pi_(pi), exi_(pi) {}
+        : pi_(pi), dsp_(pi), mi_(pi), exi_(pi) {}
 
+    DspController& Dsp() noexcept { return dsp_; }
+    const DspController& Dsp() const noexcept { return dsp_; }
+    MiController& Mi() noexcept { return mi_; }
+    const MiController& Mi() const noexcept { return mi_; }
     ExiController& Exi() noexcept { return exi_; }
     const ExiController& Exi() const noexcept { return exi_; }
 
     void Reset() noexcept;
 
-    bool Read16(uint32_t address, uint16_t& out_value) const noexcept;
+    bool Read16(uint32_t address, uint16_t& out_value) noexcept;
     bool Write16(uint32_t address, uint16_t value) noexcept;
 
-    bool Read32(uint32_t address, uint32_t& out_value) const noexcept;
+    bool Read32(uint32_t address, uint32_t& out_value) noexcept;
     bool Write32(uint32_t address, uint32_t value) noexcept;
 
     void RaiseHollywoodIrq(uint32_t flags) noexcept;
@@ -88,17 +97,17 @@ public:
 
 private:
     void SyncHollywoodIrq() noexcept;
-    void SyncMiInterrupt() noexcept;
-    void SyncDspInterrupt() noexcept;
     void SyncAiInterrupt() noexcept;
 
     ProcessorInterface& pi_;
+    DspController dsp_;
+    MiController mi_;
     ExiController exi_;
     uint32_t hollywood_irq_flag_ = 0;
     uint32_t hollywood_irq_mask_ = 0;
-    uint16_t mi_intmr_ = 0;
-    uint16_t mi_intsr_ = 0;
-    uint16_t dsp_csr_ = 0;
+    uint32_t hollywood_di_flags_ = 0;
+    uint32_t hollywood_gpio2_dir_ = 0;
+    uint32_t hollywood_gpio2_in_ = 0;
     uint32_t ai_control_ = 0;
 };
 

@@ -77,6 +77,8 @@ class HardwareTests(unittest.TestCase):
                 TESTS_DIR / "test_processor_interface.cpp",
                 RUNTIME / "hw" / "processor_interface.cpp",
                 RUNTIME / "hw" / "interrupt_controllers.cpp",
+                RUNTIME / "hw" / "dsp_controller.cpp",
+                RUNTIME / "hw" / "mi_controller.cpp",
                 RUNTIME / "hw" / "exi_controller.cpp",
             ],
         )
@@ -89,6 +91,17 @@ class HardwareTests(unittest.TestCase):
                 RUNTIME / "hw" / "processor_interface.cpp",
                 RUNTIME / "hw" / "exi_controller.cpp",
                 RUNTIME / "hw" / "si_controller.cpp",
+            ],
+        )
+
+    def test_dsp_and_mi_controllers(self):
+        self.run_cpp_test(
+            "test_dsp_mi",
+            [
+                TESTS_DIR / "test_dsp_mi.cpp",
+                RUNTIME / "hw" / "processor_interface.cpp",
+                RUNTIME / "hw" / "dsp_controller.cpp",
+                RUNTIME / "hw" / "mi_controller.cpp",
             ],
         )
 

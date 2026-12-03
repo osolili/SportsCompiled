@@ -5,57 +5,28 @@ namespace sportscompiled::hw {
 void InterruptControllers::Reset() noexcept {
     hollywood_irq_flag_ = 0;
     hollywood_irq_mask_ = 0;
-    mi_intmr_ = 0;
-    mi_intsr_ = 0;
-    dsp_csr_ = 0;
+    hollywood_di_flags_ = 0;
+    hollywood_gpio2_dir_ = 0;
+    hollywood_gpio2_in_ = 0;
     ai_control_ = 0;
+    dsp_.Reset();
+    mi_.Reset();
     exi_.Reset();
     SyncHollywoodIrq();
-    SyncMiInterrupt();
-    SyncDspInterrupt();
     SyncAiInterrupt();
 }
 
-bool InterruptControllers::Read16(uint32_t address, uint16_t& out_value) const noexcept {
-    switch (address) {
-    case kRegMiIntMask:
-        out_value = mi_intmr_;
-        return true;
-    case kRegMiIntCause:
-        out_value = mi_intsr_;
-        return true;
-    case kRegDspCsr:
-        out_value = dsp_csr_;
-        return true;
-    default:
-        return false;
-    }
+bool InterruptControllers::Read16(uint32_t address, uint16_t& out_value) noexcept {
+    return mi_.Read16(address, out_value) || dsp_.Read16(address, out_value);
 }
 
 bool InterruptControllers::Write16(uint32_t address, uint16_t value) noexcept {
-    switch (address) {
-    case kRegMiIntMask:
-        mi_intmr_ = value & kMiInterruptBitsMask;
-        SyncMiInterrupt();
-        return true;
-    case kRegMiIntCause:
-        mi_intsr_ &= static_cast<uint16_t>(~(value & kMiInterruptBitsMask));
-        SyncMiInterrupt();
-        return true;
-    case kRegDspCsr: {
-        const uint16_t remaining_irqs =
-            static_cast<uint16_t>((dsp_csr_ & kDspCsrW1cBits) & ~(value & kDspCsrW1cBits));
-        dsp_csr_ = static_cast<uint16_t>(remaining_irqs | (value & kDspCsrWritableBits));
-        SyncDspInterrupt();
-        return true;
-    }
-    default:
-        return false;
-    }
+    return mi_.Write16(address, value) || dsp_.Write16(address, value);
 }
 
-bool InterruptControllers::Read32(uint32_t address, uint32_t& out_value) const noexcept {
-    if (pi_.Read32(address, out_value) || exi_.Read32(address, out_value)) {
+bool InterruptControllers::Read32(uint32_t address, uint32_t& out_value) noexcept {
+    if (pi_.Read32(address, out_value) || dsp_.Read32(address, out_value) ||
+        exi_.Read32(address, out_value)) {
         return true;
     }
     switch (address) {
@@ -64,6 +35,15 @@ bool InterruptControllers::Read32(uint32_t address, uint32_t& out_value) const n
         return true;
     case kRegHollywoodPpcIrqMask:
         out_value = hollywood_irq_mask_;
+        return true;
+    case kRegHollywoodDiFlags:
+        out_value = hollywood_di_flags_;
+        return true;
+    case kRegHollywoodGpio2Dir:
+        out_value = hollywood_gpio2_dir_;
+        return true;
+    case kRegHollywoodGpio2In:
+        out_value = hollywood_gpio2_in_;
         return true;
     case kRegAiControl:
         out_value = ai_control_;
@@ -74,7 +54,8 @@ bool InterruptControllers::Read32(uint32_t address, uint32_t& out_value) const n
 }
 
 bool InterruptControllers::Write32(uint32_t address, uint32_t value) noexcept {
-    if (pi_.Write32(address, value) || exi_.Write32(address, value)) {
+    if (pi_.Write32(address, value) || dsp_.Write32(address, value) ||
+        exi_.Write32(address, value)) {
         return true;
     }
     switch (address) {
@@ -85,6 +66,15 @@ bool InterruptControllers::Write32(uint32_t address, uint32_t value) noexcept {
     case kRegHollywoodPpcIrqMask:
         hollywood_irq_mask_ = value;
         SyncHollywoodIrq();
+        return true;
+    case kRegHollywoodDiFlags:
+        hollywood_di_flags_ = value;
+        return true;
+    case kRegHollywoodGpio2Dir:
+        hollywood_gpio2_dir_ = value;
+        return true;
+    case kRegHollywoodGpio2In:
+        hollywood_gpio2_in_ = value;
         return true;
     case kRegAiControl: {
         const uint32_t remaining_irq = (ai_control_ & kAiInt) & ~(value & kAiInt);
@@ -103,13 +93,11 @@ void InterruptControllers::RaiseHollywoodIrq(uint32_t flags) noexcept {
 }
 
 void InterruptControllers::RaiseMiInterrupt(uint16_t flags) noexcept {
-    mi_intsr_ |= (flags & kMiInterruptBitsMask);
-    SyncMiInterrupt();
+    mi_.RaiseInterrupt(flags);
 }
 
 void InterruptControllers::RaiseDspInterrupt(uint16_t flags) noexcept {
-    dsp_csr_ |= (flags & kDspCsrW1cBits);
-    SyncDspInterrupt();
+    dsp_.RaiseInterrupt(flags);
 }
 
 void InterruptControllers::RaiseAiInterrupt() noexcept {
@@ -124,16 +112,6 @@ void InterruptControllers::RaiseExiInterrupt(unsigned channel, uint32_t flags) n
 void InterruptControllers::SyncHollywoodIrq() noexcept {
     pi_.SetInterrupt(ProcessorInterface::kIntAcr,
                      (hollywood_irq_flag_ & hollywood_irq_mask_) != 0);
-}
-
-void InterruptControllers::SyncMiInterrupt() noexcept {
-    pi_.SetInterrupt(ProcessorInterface::kIntMem, (mi_intsr_ & mi_intmr_) != 0);
-}
-
-void InterruptControllers::SyncDspInterrupt() noexcept {
-    const uint16_t pending =
-        static_cast<uint16_t>(dsp_csr_ & (dsp_csr_ >> 1) & kDspCsrW1cBits);
-    pi_.SetInterrupt(ProcessorInterface::kIntDsp, pending != 0);
 }
 
 void InterruptControllers::SyncAiInterrupt() noexcept {

@@ -26,16 +26,21 @@ The regression check passes only if the probe enters `__start` at
 `0x80006124`, completes `__OSInterruptInit` (`0x800F1930`),
 `__OSContextInit` (`0x800EEF60`), `__OSCacheInit` (`0x800EE5E8`),
 `EXIInit` (`0x800D8C44`), `SIInit` (`0x80140C34`), `__OSInitSram`
-(`0x800F347C`), and `__OSThreadInit` (`0x800F3EC4`), and stops at the
-unlinked `__OSInitAudioSystem` call (`0x800EDE5C`) from `OSInit`
-(`0x800EC818`).
+(`0x800F347C`), `__OSThreadInit` (`0x800F3EC4`), `__OSInitAudioSystem`
+(`0x800EDE5C`), `__OSInitMemoryProtection` (`0x800F2A94`), `ReportOSInfo`
+(`0x800EC588`), `ClearArena` (`0x800EC18C`), and `ClearMEM2Arena`
+(`0x800EC368`), and stops at the unlinked `IPCCltInit` call (`0x800E4438`)
+from `OSInit` (`0x800EC818`).
 
 The probe maps aliased MEM1 (`0x00000000`/`0x80000000`/`0xC0000000`, 24 MiB)
 and retail MEM2 (`0x10000000`/`0x90000000`/`0xD0000000`, 64 MiB), seeds
 [Wii boot state](../runtime/hw/wii_boot_state.h) in low MEM1, and wires
 [the Processor Interface](../runtime/hw/processor_interface.h) (`0xCC003000`,
 `0xCC003004`, `0xCC003024`),
-[the startup interrupt controllers](../runtime/hw/interrupt_controllers.h),
+[the startup interrupt controllers](../runtime/hw/interrupt_controllers.h)
+(including Hollywood audio-clock registers `0xCD800180`/`0xCD8001CC`/`0xCD8001D0`),
+[the DSP controller](../runtime/hw/dsp_controller.h) (`0xCC005000`..`0xCC00502B`),
+[the MI controller](../runtime/hw/mi_controller.h) (`0xCC004000`..`0xCC00402F`),
 [the EXI controller and internal SRAM](../runtime/hw/exi_controller.h) (with
 [EXI guest-ABI handlers](../runtime/hle/exi_hle.h)),
 [the SI controller](../runtime/hw/si_controller.h), and `VI_VICLK`
@@ -48,9 +53,9 @@ alongside the Python converter tests.
 
 ## Next runtime goals
 
-1. Implement minimal audio/DSP, memory-protection, IPC/Starlet, SC, and DVD
-   init support on the remaining `OSInit` path (`__OSInitAudioSystem`,
-   `__OSInitMemoryProtection`, `IPCCltInit`, `SCInit`, `DVDInit`) to reach the
-   translated game's `main`, reliably.
+1. Implement Starlet IPC, STM, SC (`SYSCONF`), NWC24/RTC, and DVD init support
+   on the remaining `OSInit` path (`IPCCltInit`, `__OSInitSTM`, `SCInit`,
+   `__OSInitNet`, `DVDInit`, `__init_user`) to reach the translated game's
+   `main`, reliably.
 2. Bring up disc access, graphics, and audio far enough to reach the title
    screen. Phone-controller work comes after the core Wii Remote path works.

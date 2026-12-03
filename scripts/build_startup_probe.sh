@@ -39,7 +39,8 @@ if [[ -n ${GCC_INSTALL_DIR:-} ]]; then
 fi
 
 sources=("$probe/probe.cpp" "runtime/hw/processor_interface.cpp"
-         "runtime/hw/interrupt_controllers.cpp" "runtime/hw/exi_controller.cpp"
+         "runtime/hw/interrupt_controllers.cpp" "runtime/hw/dsp_controller.cpp"
+         "runtime/hw/mi_controller.cpp" "runtime/hw/exi_controller.cpp"
          "runtime/hw/si_controller.cpp" "runtime/hw/wii_boot_state.cpp"
          "runtime/hle/exi_hle.cpp"
          "$runtime/src/ppc_helpers.cpp" "$runtime/src/fpu_helpers.cpp"
@@ -66,9 +67,9 @@ if [[ ${1:-} == --check ]]; then
     timeout 15s "$output/startup-probe" > "$trace" 2>&1 || status=$?
     if [[ $status != 20 ]] ||
         ! grep -Fxq '[probe] entering translated Wii Sports startup at 0x80006124' "$trace" ||
-        ! grep -Fxq '[probe] translated target not linked into probe at 0x800ede5c (guest function 0x800ec818)' "$trace"; then
+        ! grep -Fxq '[probe] translated target not linked into probe at 0x800e4438 (guest function 0x800ec818)' "$trace"; then
         printf 'Startup did not reach the expected checkpoint (exit %s); see %s.\n' "$status" "$trace" >&2
         exit 1
     fi
-    printf '%s\n' 'Startup checkpoint verified: OSInit reached __OSInitAudioSystem.'
+    printf '%s\n' 'Startup checkpoint verified: OSInit reached IPCCltInit.'
 fi
