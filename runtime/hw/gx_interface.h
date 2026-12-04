@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 #include "hw/processor_interface.h"
@@ -41,6 +42,7 @@ public:
     static constexpr uint16_t kCpSrReadIdle = 1u << 2;
     static constexpr uint16_t kCpSrCmdIdle = 1u << 3;
     static constexpr uint16_t kCpSrBreakpoint = 1u << 4;
+    static constexpr uint16_t kCpCtrlLink = 1u << 4;
 
     // PE 16-bit register byte offsets.
     static constexpr uint32_t kPeZConf = 0x00u;
@@ -55,10 +57,21 @@ public:
     static constexpr uint16_t kPeSrW1cBits = kPeSrToken | kPeSrFinish;
 
     using MirrorWriteCallback = void (*)(uint32_t address, uint16_t value, void* user_data);
+    // Called with one complete big-endian FIFO command. The packet view is
+    // only valid until the callback returns.
+    using PacketCallback = void (*)(std::span<const uint8_t> packet, void* user_data);
+    using DisplayListReader = std::span<const uint8_t> (*)(uint32_t address, uint32_t size,
+                                                           void* user_data);
+    using FifoMemoryWriter = bool (*)(uint32_t address, std::span<const uint8_t> bytes,
+                                      void* user_data);
 
     explicit GxInterface(ProcessorInterface& pi) noexcept : pi_(pi) { Reset(); }
 
     void SetMirrorWriteCallback(MirrorWriteCallback callback, void* user_data) noexcept;
+    void SetPacketCallback(PacketCallback callback, void* user_data) noexcept;
+    void SetDisplayListReader(DisplayListReader reader, void* user_data) noexcept;
+    void SetFifoMemoryWriter(FifoMemoryWriter writer, void* user_data) noexcept;
+    void ResetWriteGatherPipe() noexcept { gather_size_ = 0; }
     void Reset() noexcept;
 
     bool Read16(uint32_t address, uint16_t& out_value) const noexcept;
@@ -77,11 +90,33 @@ public:
     size_t BpWriteCount() const noexcept { return bp_write_count_; }
     size_t CpWriteCount() const noexcept { return cp_write_count_; }
     size_t XfWriteCount() const noexcept { return xf_write_count_; }
+    size_t DrawCount() const noexcept { return draw_count_; }
+    size_t InvalidPacketCount() const noexcept { return invalid_packet_count_; }
+
+    // Minimum byte span needed from each draw-indexed array (CP A0..AB).
+    // The packet must be a complete draw under the current CP/VAT state.
+    std::array<uint32_t, 12> IndexedArraySpans(std::span<const uint8_t> draw) const noexcept;
 
 private:
+    struct PeEvent {
+        uint16_t status_bits;
+        uint16_t token;
+    };
+
     static bool DecodeCpOffset(uint32_t address, uint32_t& out_offset) noexcept;
     static bool DecodePeOffset(uint32_t address, uint32_t& out_offset) noexcept;
+    size_t PacketSize(std::span<const uint8_t> data) const noexcept;
+    struct VertexAttribute {
+        size_t offset = 0;
+        size_t element_bytes = 0;
+        size_t index_bytes = 0;
+        size_t index_count = 0;
+    };
+    size_t VertexSize(uint8_t format, std::array<VertexAttribute, 12>* layout = nullptr) const noexcept;
+    void WriteDetachedFifo(const uint8_t* data, size_t size);
     void ProcessFifoBuffer();
+    size_t ProcessPackets(std::span<const uint8_t> data, unsigned depth, size_t& dl_budget,
+                          std::vector<PeEvent>& events);
     void RaisePeEvent(uint16_t status_bits, uint16_t token) noexcept;
     void SyncPeInterrupts() noexcept;
     void SyncMirror(uint32_t address, uint16_t value) const noexcept;
@@ -92,12 +127,24 @@ private:
     std::array<uint32_t, 256> bp_regs_{};
     std::array<uint32_t, 256> cp_pipeline_regs_{};
     std::vector<uint8_t> fifo_buffer_;
+    std::vector<uint8_t> deferred_fifo_;
+    bool processing_fifo_ = false;
     uint64_t fifo_bytes_written_ = 0;
     size_t bp_write_count_ = 0;
     size_t cp_write_count_ = 0;
     size_t xf_write_count_ = 0;
+    size_t draw_count_ = 0;
+    size_t invalid_packet_count_ = 0;
     MirrorWriteCallback mirror_callback_ = nullptr;
     void* mirror_user_data_ = nullptr;
+    PacketCallback packet_callback_ = nullptr;
+    void* packet_user_data_ = nullptr;
+    DisplayListReader display_list_reader_ = nullptr;
+    void* display_list_user_data_ = nullptr;
+    FifoMemoryWriter fifo_memory_writer_ = nullptr;
+    void* fifo_memory_user_data_ = nullptr;
+    std::array<uint8_t, 32> gather_{};
+    size_t gather_size_ = 0;
 };
 
 } // namespace sportscompiled::hw

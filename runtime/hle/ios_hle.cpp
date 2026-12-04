@@ -4,6 +4,7 @@
 #include "guest_abi/memory_access.h"
 
 #include <cstdio>
+#include <cstring>
 
 namespace sportscompiled::hle {
 
@@ -53,44 +54,41 @@ void (*IosHle::LookupHandler(uint32_t address) noexcept)(CpuContext*) {
 }
 
 bool IosHle::ReadGuestBytes(uint32_t address, uint8_t* dst, size_t length, void*) noexcept {
-    if (address == 0 && length > 0) {
+    if (address == 0 || !Memory::Contains(address, length)) {
         return false;
     }
-    for (size_t i = 0; i < length; ++i) {
-        dst[i] = MemoryInline::Read8Slow(address + static_cast<uint32_t>(i));
-    }
+    std::memcpy(dst, Memory::GetPointer(address, length), length);
     return true;
 }
 
 bool IosHle::WriteGuestBytes(uint32_t address, const uint8_t* src, size_t length, void*) noexcept {
-    if (address == 0 && length > 0) {
+    if (address == 0 || !Memory::Contains(address, length)) {
         return false;
     }
-    for (size_t i = 0; i < length; ++i) {
-        MemoryInline::Write8Slow(address + static_cast<uint32_t>(i), src[i]);
-    }
+    std::memcpy(Memory::GetPointer(address, length), src, length);
     return true;
 }
 
-void IosHle::PumpBoundCallbacks(CpuContext* ctx) {
+bool IosHle::PumpBoundCallbacks(CpuContext* ctx) {
     if (instance_ == nullptr || instance_->pumping_) {
-        return;
+        return false;
     }
     instance_->pumping_ = true;
+    bool invoked = false;
     BtAsyncCompletion completion{};
     while (instance_->kernel_.PopPendingCompletion(completion)) {
         if (completion.callback == 0u) {
             continue;
         }
-        const uint32_t saved_lr = ctx->lr;
-        const uint32_t saved_ctr = ctx->ctr;
+        const CpuContext saved = *ctx;
         ctx->gpr[3] = static_cast<uint32_t>(completion.result);
         ctx->gpr[4] = completion.callback_arg;
         InvokeIndirectCpu(completion.callback, ctx);
-        ctx->lr = saved_lr;
-        ctx->ctr = saved_ctr;
+        *ctx = saved;
+        invoked = true;
     }
     instance_->pumping_ = false;
+    return invoked;
 }
 
 void IosHle::CompleteAsync(CpuContext* ctx, uint32_t callback, uint32_t callback_arg,
@@ -193,7 +191,7 @@ void IosHle::InvokeSeek(CpuContext* ctx) {
 void IosHle::InvokeIoctlAsync(CpuContext* ctx) {
     const auto outcome = instance_->kernel_.Ioctl(
         static_cast<int32_t>(ctx->gpr[3]), ctx->gpr[4], ctx->gpr[5], ctx->gpr[6],
-        ctx->gpr[7], ctx->gpr[8]);
+        ctx->gpr[7], ctx->gpr[8], ctx->gpr[9], ctx->gpr[10]);
     CompleteAsync(ctx, ctx->gpr[9], ctx->gpr[10], outcome);
 }
 

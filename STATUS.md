@@ -2,9 +2,19 @@
 
 ## 2026-12-03
 
-The [native startup probe](docs/startup-probe.md) now clears `OSInit`, `__init_user`, and `main` (`0x80183EE4`) framework and system initialization (`RPSysSystem` / `EGG` setup, `VI`, `GX` / `CP` / `PE` / `WGPipe`, Bluetooth `/dev/usb/oh1/57e/305` `WUDInit` / `WPADInit` / `KPADInit`, `AIInit` / `DSPInit` / `AXInit`, `GXDrawDone` `PE_FINISH` IRQ handling, and `EGG::TaskThread` cooperative fiber scheduling), reaching the unlinked `mainLoop` boundary (`0x801838F8`). This remains a headless checkpoint, not a playable build.
+The [native startup probe](docs/startup-probe.md) can mount a local USA Revision 1 data partition, load real disc data through `/dev/di`, and complete the first iteration of translated `mainLoop` (`0x801838F8`). The no-disc check still verifies startup through `OSInit`, `__init_user`, and `main`'s framework initialization before stopping at the disc handoff.
 
-Next step: link `mainLoop` (`0x801838F8`) and bring up disc asset streaming, rendered frame output, and controller/audio loops toward reaching the title screen.
+With a disc mounted, `--check-title-scene` verifies that the retail title scene's translated enter and draw return for the same object. The game also reads its title music stream. GX records display lists into guest RAM and decodes complete packets on replay.
+
+The [optional Aurora build](runtime/renderer/README.md) shows the real title artwork and A+B prompt through GX display copy and guest VI (`--render`), verified by X11 pixel capture under Xvfb. Wii Sports copies the EFB at the start of the next guest frame; preserving EFB contents across host frames fixes the black XFB. A two-frame synthetic pixel test covers this behavior without a disc.
+
+`--check-title-audio WAV` captures two seconds of 32 kHz stereo title music from guest AX output through AI DMA. Both channels matched the local disc's BRSTM samples after alignment. `--check-audio-dma` remains the short timing check for recurring AX lists and AID interrupts. The mixer is a dry stereo implementation.
+
+The Aurora build now plays live title audio through SDL with `--render --audio`. The bounded playback check passed with the SDL disk driver and the default ALSA route to PipeWire's virtual sink. The disk output matched the independently verified guest DMA capture after resampling. Physical speaker output was not tested.
+
+`--check-remote-buttons` pairs one scripted Wii Remote through IOS Bluetooth and verifies neutral, A+B press, hold and release in retail WPAD/KPAD. `--check-sports-menu` navigates both first-run save prompts with D-pad and A, then verifies that the retail sports menu enters and draws. With `--render`, it also verifies the menu's GX display copy reaches the guest-selected XFB. This uses a virtual NAND and does not verify real save files, physical input or gameplay.
+
+`--render --keyboard` now accepts desktop keyboard and mouse input through the same guest Wii Remote path. X11 input and pixel captures verified the D-pad highlight, both pointer axes, and opening Tennis player selection. Clicking **1** dismisses the number-of-players prompt, but the next setup screen and gameplay are not verified. `--check-player-select` repeats the menu-to-player-selection transition headless or through the normal VI handoff. The Aurora staging budget is 32 MiB to accommodate the heavier transition. Live audio is verified at the title; combining it with desktop input is not yet reliable beyond the sports menu.
 
 ## 2026-12-02
 

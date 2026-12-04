@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
+#include <limits>
+#include <utility>
 
 namespace sportscompiled::hle {
 
@@ -19,9 +22,29 @@ constexpr uint16_t kMaxStoredKeys = 16u;
 constexpr uint16_t kAclBufferSize = 339u;
 constexpr uint8_t kScoBufferSize = 64u;
 constexpr uint16_t kAclBufferCount = 10u;
+constexpr size_t kAclHeaderSize = 4u;
+constexpr size_t kMaxAclPacketSize = kAclHeaderSize + kAclBufferSize;
+constexpr size_t kHciEventHeaderSize = 2u;
+constexpr size_t kMaxQueuedExternalEvents = 32u;
+
+constexpr uint16_t kRemoteHandle = 0x000Bu;
+constexpr uint16_t kCoreButtons = 0x9F1Fu;
+constexpr uint16_t kSignalCid = 0x0001u;
+constexpr size_t kMaxRemoteL2capSize = 672u + 4u;
+constexpr std::array<uint8_t, 6> kRemoteAddress{0x01, 0x00, 0x00, 0xA9, 0x1E, 0x00};
+constexpr std::array<uint8_t, 6> kLocalAddress{0x11, 0x22, 0x33, 0x44, 0x17, 0x00};
+constexpr std::array<uint8_t, 3> kRemoteClass{0x04, 0x25, 0x00};
+constexpr std::array<uint8_t, 16> kInitialKey{
+    0xBC, 0x41, 0x38, 0x6E, 0x2F, 0xC0, 0x11, 0x72, 0x09, 0x8B, 0xD5, 0x46, 0x33, 0xE2, 0xA1, 0x60};
+constexpr char kRemoteName[] = "Nintendo RVL-CNT-01";
 
 uint16_t ReadLe16(const uint8_t* p) noexcept {
     return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+}
+
+bool IsAclPacket(std::span<const uint8_t> packet) noexcept {
+    return packet.size() >= kAclHeaderSize && packet.size() <= kMaxAclPacketSize &&
+           ReadLe16(packet.data() + 2u) == packet.size() - kAclHeaderSize;
 }
 
 uint16_t ReadBe16(const uint8_t* p) noexcept {
@@ -38,11 +61,18 @@ void PutLe16(std::vector<uint8_t>& out, uint16_t v) {
     out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
 }
 
+bool IsGuestRange(uint32_t address, uint64_t length) noexcept {
+    return address != 0u && length != 0u &&
+           length - 1u <= std::numeric_limits<uint32_t>::max() - address;
+}
+
 bool ReadVecEntry(const BtGuestMemory& mem, uint32_t vectors_addr, uint32_t idx, uint32_t& base,
                   uint32_t& len) noexcept {
     uint8_t raw[8]{};
-    if (mem.read_bytes == nullptr || vectors_addr == 0u ||
-        !mem.read_bytes(vectors_addr + idx * 8u, raw, sizeof(raw), mem.user_data)) {
+    const uint64_t offset = uint64_t{idx} * sizeof(raw);
+    if (mem.read_bytes == nullptr || !IsGuestRange(vectors_addr, offset + sizeof(raw)) ||
+        !mem.read_bytes(vectors_addr + static_cast<uint32_t>(offset), raw, sizeof(raw),
+                        mem.user_data)) {
         return false;
     }
     base = ReadBe32(raw);
@@ -56,6 +86,7 @@ void BtHciDevice::Reset() {
     open_ = false;
     event_read_ = {};
     acl_read_ = {};
+    remote_.keys_read = false;
     ResetControllerState();
 }
 
@@ -68,12 +99,17 @@ void BtHciDevice::ResetControllerState() {
     scan_enable_ = 0u;
     inquiry_mode_ = 0u;
     page_timeout_ = 0x2000u;
+    ResetRemoteLink();
+    // The guest retains imported keys across its post-firmware-patch HCI
+    // Reset. A new USB session must still perform its own key import.
+    remote_.page_attempted = false;
 }
 
 void BtHciDevice::Open() {
     open_ = true;
     event_read_ = {};
     acl_read_ = {};
+    remote_.keys_read = false;
     ResetControllerState();
 }
 
@@ -89,6 +125,23 @@ void BtHciDevice::Close(std::vector<BtAsyncCompletion>& completions) {
     open_ = false;
     events_.clear();
     acl_in_.clear();
+}
+
+bool BtHciDevice::QueueAclIn(std::span<const uint8_t> packet) {
+    if (!open_ || acl_in_.size() >= kAclBufferCount || !IsAclPacket(packet)) {
+        return false;
+    }
+    acl_in_.emplace_back(packet.begin(), packet.end());
+    return true;
+}
+
+bool BtHciDevice::QueueHciEvent(std::span<const uint8_t> packet) {
+    if (!open_ || events_.size() >= kMaxQueuedExternalEvents ||
+        packet.size() < kHciEventHeaderSize || packet[1] != packet.size() - kHciEventHeaderSize) {
+        return false;
+    }
+    events_.emplace_back(packet.begin(), packet.end());
+    return true;
 }
 
 BtTransferOutcome BtHciDevice::Ioctlv(uint32_t cmd, uint32_t in_count, uint32_t out_count,
@@ -140,7 +193,7 @@ BtTransferOutcome BtHciDevice::Ioctlv(uint32_t cmd, uint32_t in_count, uint32_t 
         if (!ReadVecEntry(mem, vectors_addr, 0u, ep_addr, ep_len) ||
             !ReadVecEntry(mem, vectors_addr, 1u, len_addr, len_vec_len) ||
             !ReadVecEntry(mem, vectors_addr, 2u, data_addr, data_len) || ep_len < 1u ||
-            len_vec_len < 2u) {
+            len_vec_len < 2u || !IsGuestRange(ep_addr, 1u) || !IsGuestRange(len_addr, 2u)) {
             return {kIpcEinval, kIpcEinval, true};
         }
         uint8_t endpoint = 0;
@@ -150,10 +203,24 @@ BtTransferOutcome BtHciDevice::Ioctlv(uint32_t cmd, uint32_t in_count, uint32_t 
             return {kIpcEinval, kIpcEinval, true};
         }
         const uint16_t length = ReadBe16(len_bytes);
-        if (length > data_len) {
+        if (length > data_len || !IsGuestRange(data_addr, length)) {
             return {kIpcEinval, kIpcEinval, true};
         }
         if (cmd == kUsbBlkMsg && endpoint == kEpAclOut) {
+            if (length < kAclHeaderSize || length > kMaxAclPacketSize) {
+                return {kIpcEinval, kIpcEinval, true};
+            }
+            std::array<uint8_t, kMaxAclPacketSize> bytes;
+            const std::span<const uint8_t> packet{bytes.data(), length};
+            if (!mem.read_bytes(data_addr, bytes.data(), length, mem.user_data) ||
+                !IsAclPacket(packet)) {
+                return {kIpcEinval, kIpcEinval, true};
+            }
+            if (acl_out_handler_ != nullptr) {
+                acl_out_handler_(*this, packet, acl_out_user_data_);
+            } else if (remote_enabled_) {
+                ReceiveRemoteAcl(packet);
+            }
             if (async) {
                 if (callback != 0u) {
                     cancelled.push_back({callback, callback_arg, static_cast<int32_t>(length)});
@@ -164,6 +231,10 @@ BtTransferOutcome BtHciDevice::Ioctlv(uint32_t cmd, uint32_t in_count, uint32_t 
         }
         if (async && ((cmd == kUsbIntrMsg && endpoint == kEpEvents) ||
                       (cmd == kUsbBlkMsg && endpoint == kEpAclIn))) {
+            const size_t header_size = endpoint == kEpEvents ? kHciEventHeaderSize : kAclHeaderSize;
+            if (mem.write_bytes == nullptr || length < header_size) {
+                return {kIpcEinval, kIpcEinval, true};
+            }
             HeldRead& target = (endpoint == kEpEvents) ? event_read_ : acl_read_;
             if (target.active && target.callback != 0u) {
                 cancelled.push_back({target.callback, target.callback_arg, kIpcEinval});
@@ -180,33 +251,35 @@ BtTransferOutcome BtHciDevice::Ioctlv(uint32_t cmd, uint32_t in_count, uint32_t 
 
 bool BtHciDevice::DeliverHeldRead(HeldRead& read, std::deque<std::vector<uint8_t>>& queue,
                                   BtAsyncCompletion& out, const BtGuestMemory& mem) noexcept {
-    if (!read.active || queue.empty() || mem.write_bytes == nullptr) {
+    if (!read.active || queue.empty()) {
         return false;
     }
-    const auto pkt = std::move(queue.front());
-    queue.pop_front();
-    const uint32_t size = static_cast<uint32_t>(std::min<size_t>(pkt.size(), read.length));
-    if (size > 0u && !mem.write_bytes(read.buffer, pkt.data(), size, mem.user_data)) {
-        read.active = false;
-        out = {read.callback, read.callback_arg, kIpcEinval};
-        return read.callback != 0u;
+    const auto& packet = queue.front();
+    int32_t result = kIpcEinval;
+    // Fail an unsuitable read without truncating or discarding the packet.
+    if (packet.size() <= read.length && mem.write_bytes != nullptr &&
+        mem.write_bytes(read.buffer, packet.data(), packet.size(), mem.user_data)) {
+        result = static_cast<int32_t>(packet.size());
+        queue.pop_front();
     }
-    read.active = false;
-    out = {read.callback, read.callback_arg, static_cast<int32_t>(size)};
-    return read.callback != 0u;
+    out = {read.callback, read.callback_arg, result};
+    read = {};
+    return out.callback != 0u;
 }
 
 bool BtHciDevice::PopReadyCompletion(BtAsyncCompletion& out, const BtGuestMemory& mem) noexcept {
     if (!open_) {
         return false;
     }
+    if (remote_enabled_) {
+        PumpRemote();
+    }
     if (DeliverHeldRead(event_read_, events_, out, mem)) {
         return true;
     }
-    if (DeliverHeldRead(acl_read_, acl_in_, out, mem)) {
-        return true;
-    }
-    return false;
+    // The guest must see pending HCI events (e.g. connection completion) before ACL,
+    // even if it has not yet posted a usable interrupt read.
+    return events_.empty() && DeliverHeldRead(acl_read_, acl_in_, out, mem);
 }
 
 void BtHciDevice::QueueCommandComplete(uint16_t opcode, const std::vector<uint8_t>& payload) {
@@ -229,6 +302,10 @@ void BtHciDevice::ExecuteHciCommand(const uint8_t* data, size_t size) {
     const uint8_t* params = data + 3;
     const size_t avail = std::min(param_len, size - 3u);
     const uint8_t ogf = static_cast<uint8_t>((opcode >> 10) & 0x3Fu);
+
+    if (remote_enabled_ && HandleRemoteHci(opcode, {params, avail})) {
+        return;
+    }
 
     switch (ogf) {
     case 0x03u: // Host Controller & Baseband
@@ -371,14 +448,19 @@ void BtHciDevice::HandleInfoCommand(uint16_t opcode) {
         QueueCommandComplete(opcode, body);
         return;
     }
-    case 0x0009u: // Read BD_ADDR
-        QueueCommandComplete(opcode, {kHciSuccess, 0x11u, 0x22u, 0x33u, 0x44u, 0x17u, 0x00u});
+    case 0x0009u: { // Read BD_ADDR
+        std::vector<uint8_t> body = {kHciSuccess};
+        body.insert(body.end(), kLocalAddress.begin(), kLocalAddress.end());
+        QueueCommandComplete(opcode, body);
         return;
+    }
     default:
         std::fprintf(stderr, "[ios-bt] unhandled info HCI opcode 0x%04x\n", opcode);
         QueueCommandComplete(opcode, {kHciUnknownCommand});
         return;
     }
 }
+
+#include "hle/bt_remote_fixture.inc"
 
 } // namespace sportscompiled::hle

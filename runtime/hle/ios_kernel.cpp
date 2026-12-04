@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <string_view>
 
 namespace sportscompiled::hle {
 
@@ -22,6 +23,7 @@ constexpr uint32_t kFsIoctlReadDir = 4u;
 constexpr uint32_t kFsIoctlGetAttr = 6u;
 constexpr uint32_t kFsIoctlCreateFile = 9u;
 constexpr uint32_t kFsIoctlGetFileStats = 11u;
+constexpr uint32_t kFsIoctlvGetUsage = 12u;
 constexpr uint32_t kFsIoctlShutdown = 13u;
 
 // /dev/es ioctlv opcodes (matches ogws ESP/esp.h).
@@ -32,6 +34,7 @@ constexpr uint32_t kEsIoctlvGetTitleId = 32u;
 // /dev/di ioctl opcodes (matches ogws DVD/dvd_broadway.c).
 constexpr uint32_t kDiIoctlInquiry = 0x12u;
 constexpr uint32_t kDiIoctlReadDiskId = 0x70u;
+constexpr uint32_t kDiIoctlRead = 0x71u;
 constexpr uint32_t kDiIoctlPrepareCoverRegister = 0x7Au;
 constexpr uint32_t kDiIoctlClearCoverInterrupt = 0x86u;
 constexpr uint32_t kDiIoctlReset = 0x8Au;
@@ -40,6 +43,7 @@ constexpr uint32_t kDiIoctlSetMaxRotation = 0xDDu;
 constexpr uint32_t kDiIoctlRequestError = 0xE0u;
 constexpr uint32_t kDiIoctlStopMotor = 0xE3u;
 constexpr uint32_t kDiIoctlAudioBufferConfig = 0xE4u;
+constexpr uint32_t kDiMaxTransferSize = 0x80000u; // SDK DVD command block chunk limit
 
 // /dev/net/kd/request and /dev/net/kd/time ioctl opcodes.
 constexpr uint32_t kKdIoctlSuspendScheduler = 1u;
@@ -52,8 +56,11 @@ constexpr uint32_t kKdTimeIoctlGetTimeDiff = 24u;
 // RSPE01_01 title identity.
 constexpr uint64_t kWiiSportsTitleId = 0x0001000052535045ULL;
 constexpr char kWiiSportsDataDir[] = "/title/00010000/52535045/data";
+constexpr char kSysconfPath[] = "/shared2/sys/SYSCONF";
+constexpr char kSettingPath[] = "/title/00000001/00000002/data/setting.txt";
 
 // SYSCONF item types (matches ogws SC/scsystem.c).
+constexpr uint8_t kScTypeBigArray = 1u << 5;
 constexpr uint8_t kScTypeByte = 3u << 5;
 constexpr uint8_t kScTypeBool = 7u << 5;
 
@@ -87,14 +94,21 @@ void IosKernel::Reset() {
     for (auto& slot : fds_) {
         slot = FdSlot{};
     }
-    sysconf_ = BuildDefaultSysconf();
+    sysconf_ = BuildDefaultSysconf(remote_fixture_);
     setting_txt_ = BuildDefaultSettingTxt();
     stm_event_registered_ = false;
+    completed_disc_reads_ = 0;
     bt_hci_.Reset();
     pending_completions_.clear();
 }
 
-std::vector<uint8_t> IosKernel::BuildDefaultSysconf() {
+void IosKernel::EnableRemoteFixture() {
+    sysconf_ = BuildDefaultSysconf(true);
+    bt_hci_.EnableRemoteFixture();
+    remote_fixture_ = true;
+}
+
+std::vector<uint8_t> IosKernel::BuildDefaultSysconf(bool remote_fixture) {
     struct SysconfEntry {
         uint8_t type;
         const char* name;
@@ -111,18 +125,29 @@ std::vector<uint8_t> IosKernel::BuildDefaultSysconf() {
 
     std::vector<uint8_t> buf(kSysconfSize, 0);
     std::memcpy(buf.data(), "SCv0", 4);
-    const uint16_t count = static_cast<uint16_t>(std::size(kDefaults));
+    const uint16_t count = static_cast<uint16_t>(std::size(kDefaults) + (remote_fixture ? 1 : 0));
     WriteBe16(buf.data() + 4, count);
 
     size_t cursor = 6u + (static_cast<size_t>(count) + 1u) * 2u;
+    auto write_entry = [&](size_t i, uint8_t type, const char* name) {
+        const size_t name_len = std::strlen(name);
+        WriteBe16(buf.data() + 6u + i * 2u, static_cast<uint16_t>(cursor));
+        buf[cursor++] = static_cast<uint8_t>(type | ((name_len - 1u) & 0x1Fu));
+        std::memcpy(buf.data() + cursor, name, name_len);
+        cursor += name_len;
+    };
     for (size_t i = 0; i < std::size(kDefaults); ++i) {
         const auto& entry = kDefaults[i];
-        const size_t name_len = std::strlen(entry.name);
-        WriteBe16(buf.data() + 6u + i * 2u, static_cast<uint16_t>(cursor));
-        buf[cursor++] = static_cast<uint8_t>(entry.type | ((name_len - 1u) & 0x1Fu));
-        std::memcpy(buf.data() + cursor, entry.name, name_len);
-        cursor += name_len;
+        write_entry(i, entry.type, entry.name);
         buf[cursor++] = entry.value;
+    }
+    if (remote_fixture) {
+        const auto info = BtHciDevice::RemoteDeviceInfo();
+        write_entry(std::size(kDefaults), kScTypeBigArray, "BT.DINF");
+        WriteBe16(buf.data() + cursor, static_cast<uint16_t>(info.size() - 1));
+        cursor += 2;
+        std::memcpy(buf.data() + cursor, info.data(), info.size());
+        cursor += info.size();
     }
     WriteBe16(buf.data() + 6u + static_cast<size_t>(count) * 2u,
               static_cast<uint16_t>(cursor));
@@ -162,10 +187,10 @@ IosKernel::FdSlot* IosKernel::GetSlot(int32_t fd) noexcept {
 }
 
 const std::vector<uint8_t>* IosKernel::FindVirtualFile(const std::string& path) const noexcept {
-    if (path == "/shared2/sys/SYSCONF") {
+    if (path == kSysconfPath) {
         return &sysconf_;
     }
-    if (path == "/title/00000001/00000002/data/setting.txt") {
+    if (path == kSettingPath) {
         return &setting_txt_;
     }
     return nullptr;
@@ -393,7 +418,8 @@ int32_t IosKernel::Seek(int32_t fd, int32_t offset, int32_t whence) noexcept {
 
 IosKernel::RequestOutcome IosKernel::Ioctl(int32_t fd, uint32_t cmd, uint32_t in_addr,
                                            uint32_t in_len, uint32_t out_addr,
-                                           uint32_t out_len) noexcept {
+                                           uint32_t out_len, uint32_t callback,
+                                           uint32_t callback_arg) noexcept {
     const FdSlot* slot = GetSlot(fd);
     if (slot == nullptr) {
         return {kResultInvalidInternal, kResultInvalidInternal, true};
@@ -407,8 +433,16 @@ IosKernel::RequestOutcome IosKernel::Ioctl(int32_t fd, uint32_t cmd, uint32_t in
         return HandleFsIoctl(cmd, in_addr, in_len, out_addr, out_len);
     case Device::VirtualFile:
         return HandleFileIoctl(*slot, cmd, out_addr, out_len);
-    case Device::Di:
-        return HandleDiIoctl(cmd, out_addr, out_len);
+    case Device::Di: {
+        auto result = HandleDiIoctl(cmd, in_addr, in_len, out_addr, out_len);
+        if (cmd == kDiIoctlRead && callback != 0 && result.ios_return == kResultOk) {
+            // A DVD completion can submit another chunk before freeing its
+            // own SDK context. Defer it so follow-on reads do not recurse.
+            pending_completions_.push_back({callback, callback_arg, result.callback_result});
+            result.invoke_callback = false;
+        }
+        return result;
+    }
     case Device::NetKdRequest:
         return HandleNetKdRequest(cmd, out_addr, out_len);
     case Device::NetKdTime:
@@ -545,7 +579,8 @@ IosKernel::RequestOutcome IosKernel::HandleFileIoctl(const FdSlot& slot, uint32_
     return {kResultInvalid, kResultInvalid, true};
 }
 
-IosKernel::RequestOutcome IosKernel::HandleDiIoctl(uint32_t cmd, uint32_t out_addr,
+IosKernel::RequestOutcome IosKernel::HandleDiIoctl(uint32_t cmd, uint32_t in_addr,
+                                                   uint32_t in_len, uint32_t out_addr,
                                                    uint32_t out_len) noexcept {
     switch (cmd) {
     case kDiIoctlInquiry:
@@ -567,6 +602,28 @@ IosKernel::RequestOutcome IosKernel::HandleDiIoctl(uint32_t cmd, uint32_t out_ad
             WriteGuestBytes(out_addr, disk_id, sizeof(disk_id));
         }
         return {kResultOk, static_cast<int32_t>(kDvdIntTc), true};
+    case kDiIoctlRead: {
+        uint8_t command[12]{};
+        if (in_addr == 0 || in_len < sizeof(command) ||
+            !ReadGuestBytes(in_addr, command, sizeof(command))) {
+            return {kResultInvalidInternal, kResultInvalidInternal, true};
+        }
+        const uint32_t length = ReadBe32(command + 4);
+        const uint64_t offset = uint64_t{ReadBe32(command + 8)} * 4u;
+        if (length == 0 || length > kDiMaxTransferSize || length > out_len ||
+            out_addr == 0 || (out_addr & 31u) != 0u) {
+            return {kResultInvalidInternal, kResultInvalidInternal, true};
+        }
+        if (disc_read_ != nullptr) {
+            std::vector<uint8_t> data(length);
+            if (disc_read_(offset, data, disc_read_user_data_) &&
+                WriteGuestBytes(out_addr, data.data(), data.size())) {
+                ++completed_disc_reads_;
+                return {kResultOk, static_cast<int32_t>(kDvdIntTc), true};
+            }
+        }
+        return {kResultOk, static_cast<int32_t>(kDvdIntDe), true};
+    }
     case kDiIoctlPrepareCoverRegister:
     case kDiIoctlClearCoverInterrupt:
     case kDiIoctlReset:
@@ -646,6 +703,41 @@ IosKernel::RequestOutcome IosKernel::HandleFsIoctlv(uint32_t cmd, uint32_t in_co
         uint32_t count_len = 0;
         if (!read_vec(in_count + out_count - 1u, count_base, count_len) || count_len < 4u ||
             !WriteGuestBe32(count_base, 0u)) {
+            return {kResultInvalid, kResultInvalid, true};
+        }
+        return {kResultOk, kResultOk, true};
+    }
+    if (cmd == kFsIoctlvGetUsage) {
+        uint32_t path_base = 0, path_len = 0;
+        uint32_t blocks_base = 0, blocks_len = 0, files_base = 0, files_len = 0;
+        std::string path;
+        if (in_count != 1 || out_count != 2 || vectors_addr > UINT32_MAX - 23u ||
+            !read_vec(0, path_base, path_len) || path_len == 0 || path_len > 64 ||
+            path_base > UINT32_MAX - path_len || !ReadGuestString(path_base, path, path_len) ||
+            !read_vec(1, blocks_base, blocks_len) || blocks_len < 4 || blocks_base == 0 ||
+            !read_vec(2, files_base, files_len) || files_len < 4 || files_base == 0) {
+            return {kResultInvalid, kResultInvalid, true};
+        }
+        if (!DirectoryExists(path)) {
+            return {kResultNoExists, kResultNoExists, true};
+        }
+        // Account for files in the virtual NAND, not files on the host.
+        // The modeled title data directory is initially empty.
+        const auto contains = [&path](std::string_view file) {
+            return path == "/" ||
+                   (file.starts_with(path) && file.size() > path.size() && file[path.size()] == '/');
+        };
+        constexpr size_t kBlockSize = 0x4000u;
+        uint32_t blocks = 0, files = 0;
+        const auto add = [&](std::string_view file, size_t bytes) {
+            if (contains(file)) {
+                blocks += static_cast<uint32_t>((bytes + kBlockSize - 1) / kBlockSize);
+                ++files;
+            }
+        };
+        add(kSysconfPath, sysconf_.size());
+        add(kSettingPath, setting_txt_.size());
+        if (!WriteGuestBe32(blocks_base, blocks) || !WriteGuestBe32(files_base, files)) {
             return {kResultInvalid, kResultInvalid, true};
         }
         return {kResultOk, kResultOk, true};

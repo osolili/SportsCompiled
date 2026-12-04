@@ -83,7 +83,7 @@ class HardwareTests(unittest.TestCase):
             link_result = subprocess.run(link_cmd, capture_output=True, text=True)
             self.assertEqual(link_result.returncode, 0, link_result.stderr)
 
-            run_result = subprocess.run([str(binary)], capture_output=True, text=True)
+            run_result = subprocess.run([str(binary)], cwd=directory, capture_output=True, text=True)
             self.assertEqual(run_result.returncode, 0, run_result.stderr)
 
     def test_processor_interface_and_interrupt_controllers(self):
@@ -122,6 +122,15 @@ class HardwareTests(unittest.TestCase):
             ],
         )
 
+    def test_ax_mixer(self):
+        self.run_cpp_test(
+            "test_ax_mixer",
+            [
+                TESTS_DIR / "test_ax_mixer.cpp",
+                RUNTIME / "hw" / "ax_mixer.cpp",
+            ],
+        )
+
     def test_ios_kernel(self):
         self.run_cpp_test(
             "test_ios_hle",
@@ -129,6 +138,24 @@ class HardwareTests(unittest.TestCase):
                 TESTS_DIR / "test_ios_hle.cpp",
                 RUNTIME / "hle" / "bt_hci_device.cpp",
                 RUNTIME / "hle" / "ios_kernel.cpp",
+            ],
+        )
+
+    def test_bluetooth_remote_fixture(self):
+        self.run_cpp_test(
+            "test_bt_remote_fixture",
+            [
+                TESTS_DIR / "test_bt_remote_fixture.cpp",
+                RUNTIME / "hle" / "bt_hci_device.cpp",
+            ],
+        )
+
+    def test_extracted_disc(self):
+        self.run_cpp_test(
+            "test_extracted_disc",
+            [
+                TESTS_DIR / "test_extracted_disc.cpp",
+                RUNTIME / "hle" / "extracted_disc.cpp",
             ],
         )
 

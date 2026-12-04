@@ -1,10 +1,12 @@
 #include "guest_abi/guest_abi.h"
 #include "hle/exi_hle.h"
+#include "hle/extracted_disc.h"
 #include "hle/ios_hle.h"
 #include "hle/os_alarm_hle.h"
 #include "hle/os_thread_hle.h"
 #include "hle/vi_hle.h"
 #include "hw/audio_interface.h"
+#include "hw/ax_mixer.h"
 #include "hw/dsp_controller.h"
 #include "hw/gx_interface.h"
 #include "hw/interrupt_controllers.h"
@@ -12,13 +14,21 @@
 #include "hw/si_controller.h"
 #include "hw/video_interface.h"
 #include "hw/wii_boot_state.h"
+#include "startup_probe/host_audio.h"
+#ifdef SPORTS_ENABLE_AURORA
+#include "startup_probe/aurora_bridge.h"
+#endif
 
 #include <algorithm>
+#include <array>
 #include <bit>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <span>
+#include <string>
 #include <string_view>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -26,6 +36,15 @@
 namespace {
 
 constexpr uint32_t kEntry = 0x80006124u;
+constexpr uint32_t kAddrMainLoop = 0x801838F8u;
+constexpr uint32_t kAddrMeasureEndFrame = 0x800AC038u; // ProcessMeter virtual thunk
+constexpr uint32_t kMainLoopEndFrameReturn = 0x80183A60u;
+constexpr uint32_t kAddrSceneEnter = 0x80185304u;
+constexpr uint32_t kAddrSceneDraw = 0x80185048u;
+constexpr uint32_t kAddrKpadRead = 0x800C9604u;
+constexpr uint32_t kTitleSceneVtable = 0x803C2680u; // RSPE01 Rev 1
+constexpr uint32_t kSportsMenuVtable = 0x803C2DC8u;
+constexpr uint32_t kPlayerSelectVtable = 0x803C1FD8u;
 constexpr uintptr_t kFlatBase = GuestFlat::kFixedFlatGuestBase;
 constexpr int kBoundary = 20;
 constexpr size_t kMem2Size = 0x04000000u;
@@ -71,6 +90,62 @@ sportscompiled::hle::OsAlarmHle g_os_alarm_hle;
 sportscompiled::hle::OsThreadHle g_os_thread_hle;
 sportscompiled::hle::ViHle g_vi_hle{g_vi};
 uint8_t* g_mmio_mirror = nullptr;
+bool g_disc_mounted = false;
+bool g_read_title_music = false;
+enum class Checkpoint {
+    None, Frame, TitleScene, TitleHandoff, AudioDma, TitleAudio, TitlePlayback,
+    RemoteButtons, SportsMenu, PlayerSelect
+};
+Checkpoint g_checkpoint = Checkpoint::None;
+uint32_t g_entered_title = 0;
+bool g_drew_title = false;
+uint64_t g_audio_dma_blocks = 0;
+uint64_t g_audio_dma_nonzero_blocks = 0;
+unsigned g_audio_dma_interrupts = 0;
+unsigned g_title_ax_lists = 0;
+using sportscompiled::probe::kAudioSampleRate;
+using sportscompiled::probe::kPcmFrameBytes;
+constexpr uint32_t kTitleAudioRate = kAudioSampleRate;
+std::array<uint8_t, kTitleAudioRate * kPcmFrameBytes * 2> g_title_pcm{};
+size_t g_title_pcm_bytes = 0;
+size_t g_title_pcm_nonzero_blocks = 0;
+const char* g_title_pcm_path = nullptr;
+constexpr uint16_t kRemoteAAndB = 0x0C00;
+constexpr uint16_t kRemoteA = 0x0800;
+constexpr uint16_t kRemoteRight = 0x0002;
+constexpr uint16_t kRemoteLeft = 0x0001;
+constexpr uint16_t kRemoteDown = 0x0004;
+constexpr uint16_t kRemoteUp = 0x0008;
+enum class RemoteSample { Neutral, Press, Held, Release, Done };
+RemoteSample g_remote_sample = RemoteSample::Neutral;
+bool g_remote_changed = false;
+uint32_t g_title_frames = 0;
+uint32_t g_remote_release_frame = 0;
+uint32_t g_entered_sports_menu = 0;
+uint32_t g_entered_player_select = 0;
+
+bool IsMenuCheckpoint() {
+    return g_checkpoint == Checkpoint::SportsMenu || g_checkpoint == Checkpoint::PlayerSelect;
+}
+
+bool IsRemoteCheckpoint() {
+    return g_checkpoint == Checkpoint::RemoteButtons || IsMenuCheckpoint();
+}
+bool g_play_audio = false;
+bool AudioDmaEnabled() {
+    return g_play_audio || g_checkpoint == Checkpoint::AudioDma || g_checkpoint == Checkpoint::TitleAudio;
+}
+bool RealtimeAudioEnabled() {
+    return g_play_audio && g_drew_title;
+}
+bool DispatchPendingInterrupts(CpuContext& cpu);
+
+#ifdef SPORTS_ENABLE_AURORA
+constexpr uint32_t kAddrSetTexCopyDst = 0x800DEEB8u;
+bool g_render = false;
+bool g_preview_efb = false;
+#endif
+bool g_keyboard_remote = false;
 
 void MirrorWrite16(uint32_t address, uint16_t value, void*) {
     if (g_mmio_mirror == nullptr || address < kMmioMirrorBase ||
@@ -131,12 +206,136 @@ bool DmaReadGuestRam(uint32_t guest_address, uint8_t* dst, size_t length, void*)
     return true;
 }
 
+void ObserveAudioDma(std::span<const uint8_t> block, void*) {
+    const bool nonzero = std::ranges::any_of(block, [](uint8_t byte) { return byte != 0; });
+    if (g_drew_title) {
+        ++g_audio_dma_blocks;
+        g_audio_dma_nonzero_blocks += nonzero;
+    }
+    const bool title_audio = g_drew_title && g_read_title_music;
+    const bool capture = g_checkpoint == Checkpoint::TitleAudio && title_audio &&
+                         (nonzero || g_title_pcm_bytes != 0) &&
+                         block.size() <= g_title_pcm.size() - g_title_pcm_bytes;
+    bool play = RealtimeAudioEnabled();
+#ifdef SPORTS_ENABLE_AURORA
+    if (g_checkpoint == Checkpoint::TitlePlayback) {
+        static bool started = false;
+        started = started || (title_audio && nonzero);
+        play = started;
+    }
+#endif
+    if (!capture && !play) {
+        return;
+    }
+    // Wii AI gets right/left big-endian s16; WAV and the SDL input are left/right little-endian s16.
+    std::array<uint8_t, sportscompiled::hw::DspController::kAiDmaBlockBytes> pcm;
+    for (size_t i = 0; i < block.size(); i += kPcmFrameBytes) {
+        pcm[i] = block[i + 3];
+        pcm[i + 1] = block[i + 2];
+        pcm[i + 2] = block[i + 1];
+        pcm[i + 3] = block[i];
+    }
+    if (capture) {
+        std::memcpy(g_title_pcm.data() + g_title_pcm_bytes, pcm.data(), block.size());
+        g_title_pcm_bytes += block.size();
+        g_title_pcm_nonzero_blocks += nonzero;
+    }
+#ifdef SPORTS_ENABLE_AURORA
+    if (play) {
+        sportscompiled::probe::QueueHostAudio({pcm.data(), block.size()});
+    }
+#endif
+}
+
+bool WriteTitleAudioWave() {
+    std::array<uint8_t, 44> header{};
+    const auto put = [&](size_t offset, uint32_t value, size_t count) {
+        for (size_t i = 0; i < count; ++i) {
+            header[offset + i] = static_cast<uint8_t>(value >> (8 * i));
+        }
+    };
+    std::memcpy(header.data(), "RIFF", 4);
+    put(4, 36 + g_title_pcm.size(), 4);
+    std::memcpy(header.data() + 8, "WAVEfmt ", 8);
+    put(16, 16, 4); // PCM format chunk size
+    put(20, 1, 2);  // Linear PCM
+    put(22, 2, 2);
+    put(24, kTitleAudioRate, 4);
+    put(28, kTitleAudioRate * kPcmFrameBytes, 4);
+    put(32, kPcmFrameBytes, 2);
+    put(34, 16, 2);
+    std::memcpy(header.data() + 36, "data", 4);
+    put(40, g_title_pcm.size(), 4);
+
+    auto* out = std::fopen(g_title_pcm_path, "wb");
+    if (out == nullptr) {
+        std::perror(g_title_pcm_path);
+        return false;
+    }
+    const bool wrote = std::fwrite(header.data(), 1, header.size(), out) == header.size() &&
+                       std::fwrite(g_title_pcm.data(), 1, g_title_pcm.size(), out) == g_title_pcm.size();
+    const bool closed = std::fclose(out) == 0;
+    if (!wrote || !closed) {
+        std::perror(g_title_pcm_path);
+        return false;
+    }
+    return true;
+}
+
+void PumpAudioDma(CpuContext& cpu) {
+    if (!AudioDmaEnabled()) {
+        return;
+    }
+    using namespace std::chrono;
+    const auto now = steady_clock::now();
+    static auto last = now;
+    static bool advancing = false;
+    if (advancing) {
+        return;
+    }
+    constexpr auto slice = nanoseconds{1'000'000};
+    const bool realtime = RealtimeAudioEnabled();
+    // Keep the startup and headless clocks unchanged. Live title audio must
+    // keep up across frame presents; service interrupts between slices.
+    auto elapsed = std::min(duration_cast<nanoseconds>(now - last), realtime ? 96 * slice : slice);
+    last = now;
+    advancing = true;
+    while (elapsed > nanoseconds::zero()) {
+        const auto step = std::min(elapsed, slice);
+        g_dsp.AdvanceAudioDma(static_cast<uint32_t>(step.count()));
+        elapsed -= step;
+        if (realtime) {
+            DispatchPendingInterrupts(cpu);
+        }
+    }
+    advancing = false;
+}
+
 bool DmaWriteGuestRam(uint32_t guest_address, const uint8_t* src, size_t length, void*) {
     if (!Memory::Contains(guest_address, length)) {
         return false;
     }
     std::memcpy(Memory::GetPointer(guest_address, length), src, length);
     return true;
+}
+
+void RunAxCommandList(uint32_t address, uint16_t bytes, void*) {
+    static sportscompiled::hw::AxMixer mixer({DmaReadGuestRam, DmaWriteGuestRam, nullptr});
+    const bool mixed = mixer.Process(address, bytes);
+    if (g_drew_title && mixed) {
+        ++g_title_ax_lists;
+    }
+}
+
+std::span<const uint8_t> ReadGxDisplayList(uint32_t address, uint32_t length, void*) {
+    if (length == 0 || !Memory::Contains(address, length)) {
+        return {};
+    }
+    return {Memory::GetPointer(address, length), length};
+}
+
+bool WriteGxFifoMemory(uint32_t address, std::span<const uint8_t> bytes, void*) {
+    return DmaWriteGuestRam(address | 0x80000000u, bytes.data(), bytes.size(), nullptr);
 }
 
 [[noreturn]] void stop(const char* operation, uint32_t address) noexcept {
@@ -249,7 +448,307 @@ extern "C" void InitializeDataSections();
 
 namespace {
 
-bool DispatchPendingInterrupts(CpuContext& cpu);
+void WrapMainLoop(CpuContext* ctx) {
+    std::fprintf(stderr, "[probe] entering translated mainLoop at 0x%08x\n", kAddrMainLoop);
+    if (!g_disc_mounted) {
+        std::fputs("[probe] mainLoop requires a local disc; pass --disc-dir PATH\n", stderr);
+        std::_Exit(kBoundary);
+    }
+    func_801838F8(ctx);
+}
+
+void WrapMeasureEndFrame(CpuContext* ctx) {
+    const bool from_main_loop = ctx->lr == kMainLoopEndFrameReturn;
+    func_800AC038(ctx);
+    if (from_main_loop) {
+        PumpAudioDma(*ctx);
+        if (g_drew_title) {
+            ++g_title_frames;
+        }
+        // Let the retail title finish its intro before sending a single A+B
+        // press. The button transport check does not need the intro to end.
+        if (IsRemoteCheckpoint() && g_drew_title &&
+            (!IsMenuCheckpoint() || g_title_frames >= 180) &&
+            (g_remote_changed || g_remote_sample == RemoteSample::Neutral)) {
+            g_remote_changed = false;
+            if (g_remote_sample == RemoteSample::Done) {
+                std::fputs("[probe] title received neutral, A+B press, hold and release through KPAD\n",
+                           stderr);
+                if (g_checkpoint == Checkpoint::RemoteButtons) {
+                    std::_Exit(0);
+                }
+                g_remote_release_frame = g_title_frames;
+            } else {
+                const bool pressed = g_remote_sample == RemoteSample::Press ||
+                                     g_remote_sample == RemoteSample::Held;
+                g_ios_kernel.SetRemoteButtons(pressed ? kRemoteAAndB : 0u);
+            }
+        }
+        if (IsMenuCheckpoint() && g_remote_release_frame != 0) {
+            // Fresh virtual NAND: choose No at “Create a save file?”, then
+            // Yes at “Continue without saving?”. Separate selection and confirm.
+            switch (g_title_frames - g_remote_release_frame) {
+            case 180: g_ios_kernel.SetRemoteButtons(kRemoteRight); break;
+            case 186: g_ios_kernel.SetRemoteButtons(0); break;
+            case 210: g_ios_kernel.SetRemoteButtons(kRemoteA); break;
+            case 216: g_ios_kernel.SetRemoteButtons(0); break;
+            case 300: g_ios_kernel.SetRemoteButtons(kRemoteLeft); break;
+            case 306: g_ios_kernel.SetRemoteButtons(0); break;
+            case 330: g_ios_kernel.SetRemoteButtons(kRemoteA); break;
+            case 336: g_ios_kernel.SetRemoteButtons(0); break;
+            default: break;
+            }
+        }
+        if (g_checkpoint == Checkpoint::AudioDma && g_audio_dma_interrupts >= 4 &&
+            g_title_ax_lists >= 4 && g_audio_dma_blocks >= 48) {
+            std::fprintf(stderr,
+                         "[probe] title audio DMA clocked (%u AX lists, %u AID IRQs, %llu blocks, "
+                         "%llu nonzero; not a playback check)\n",
+                         g_title_ax_lists, g_audio_dma_interrupts,
+                         static_cast<unsigned long long>(g_audio_dma_blocks),
+                         static_cast<unsigned long long>(g_audio_dma_nonzero_blocks));
+            std::_Exit(0);
+        }
+        if (g_checkpoint == Checkpoint::TitleAudio && g_title_pcm_bytes == g_title_pcm.size()) {
+            if (g_title_pcm_nonzero_blocks < 4000 || g_title_ax_lists < 100 ||
+                g_audio_dma_interrupts < 100) {
+                std::fprintf(stderr, "[probe] title PCM lacked sustained output (%zu nonzero blocks)\n",
+                             g_title_pcm_nonzero_blocks);
+                std::_Exit(1);
+            }
+            if (!WriteTitleAudioWave()) {
+                std::_Exit(1);
+            }
+            std::fprintf(stderr, "[probe] captured 2 seconds of title DMA PCM (%zu nonzero blocks) to %s\n",
+                         g_title_pcm_nonzero_blocks, g_title_pcm_path);
+            std::_Exit(0);
+        }
+    }
+    static bool first = true;
+    if (from_main_loop && first) {
+        first = false;
+        const uint64_t disc_reads = g_ios_kernel.CompletedDiscReads();
+        std::fprintf(stderr, "[probe] completed first mainLoop iteration (%llu disc reads)\n",
+                     static_cast<unsigned long long>(disc_reads));
+        if (g_checkpoint == Checkpoint::Frame) {
+            std::_Exit(disc_reads != 0 ? 0 : 1);
+        }
+    }
+}
+
+void WrapKpadRead(CpuContext* ctx) {
+    const uint32_t channel = ctx->gpr[3];
+    const uint32_t samples = ctx->gpr[4];
+    func_800C9604(ctx);
+    if (!g_drew_title || (IsMenuCheckpoint() && g_title_frames < 180) ||
+        g_remote_changed || channel != 0 ||
+        static_cast<int32_t>(ctx->gpr[3]) <= 0 ||
+        !Memory::Contains(samples, 0x60) || read_ram<uint8_t>(samples + 0x5D) != 0) {
+        return;
+    }
+    const uint32_t held = read_ram<uint32_t>(samples);
+    const uint32_t triggered = read_ram<uint32_t>(samples + 4);
+    const uint32_t released = read_ram<uint32_t>(samples + 8);
+    auto next = g_remote_sample;
+    switch (g_remote_sample) {
+    case RemoteSample::Neutral:
+        if ((held & kRemoteAAndB) == 0) next = RemoteSample::Press;
+        break;
+    case RemoteSample::Press:
+        if ((triggered & kRemoteAAndB) == kRemoteAAndB) next = RemoteSample::Held;
+        break;
+    case RemoteSample::Held:
+        if ((held & kRemoteAAndB) == kRemoteAAndB && (triggered & kRemoteAAndB) == 0) {
+            next = RemoteSample::Release;
+        }
+        break;
+    case RemoteSample::Release:
+        if ((released & kRemoteAAndB) == kRemoteAAndB) next = RemoteSample::Done;
+        break;
+    case RemoteSample::Done:
+        break;
+    }
+    if (next != g_remote_sample) {
+        std::fprintf(stderr, "[probe] KPAD channel 0: hold=%04x trigger=%04x release=%04x\n",
+                     held, triggered, released);
+        g_remote_sample = next;
+        g_remote_changed = true;
+    }
+}
+
+bool HasSceneVtable(uint32_t scene, uint32_t vtable) {
+    return scene != 0 && Memory::Contains(scene, 4) &&
+           read_ram<uint32_t>(scene) == vtable;
+}
+
+void WrapSceneEnter(CpuContext* ctx) {
+    const uint32_t scene = ctx->gpr[3];
+    const bool title = HasSceneVtable(scene, kTitleSceneVtable);
+    const bool menu = (g_keyboard_remote ||
+                       (IsMenuCheckpoint() && g_remote_sample == RemoteSample::Done)) &&
+                       HasSceneVtable(scene, kSportsMenuVtable);
+    const bool player_select = (g_keyboard_remote ||
+        (g_checkpoint == Checkpoint::PlayerSelect && g_entered_sports_menu != 0)) &&
+        HasSceneVtable(scene, kPlayerSelectVtable);
+    func_80185304(ctx);
+    if (title) {
+        g_entered_title = scene;
+        std::fputs("[probe] title scene enter returned\n", stderr);
+    }
+    if (menu) {
+        g_entered_sports_menu = scene;
+        std::fputs("[probe] sports menu enter returned\n", stderr);
+    }
+    if (player_select) {
+        g_entered_player_select = scene;
+        std::fputs("[probe] player select enter returned\n", stderr);
+    }
+}
+
+void WrapSceneDraw(CpuContext* ctx) {
+    const uint32_t scene = ctx->gpr[3];
+    const bool title = scene == g_entered_title && HasSceneVtable(scene, kTitleSceneVtable);
+    const bool menu = scene == g_entered_sports_menu &&
+                      HasSceneVtable(scene, kSportsMenuVtable);
+    const bool player_select = scene == g_entered_player_select &&
+                               HasSceneVtable(scene, kPlayerSelectVtable);
+    const size_t initial_draws = g_gx.DrawCount();
+    func_80185048(ctx);
+    const bool drew = g_gx.DrawCount() != initial_draws;
+#ifdef SPORTS_ENABLE_AURORA
+    if (g_render && (title || menu || player_select) && drew) {
+        using sportscompiled::probe::DrawnScene;
+        const auto drawn = title ? DrawnScene::Title : menu ? DrawnScene::SportsMenu : DrawnScene::PlayerSelect;
+        sportscompiled::probe::MarkAuroraSceneDraw(drawn);
+    }
+#endif
+    if (menu && g_checkpoint == Checkpoint::PlayerSelect) {
+        // Wait for the menu animation, move down and back to the first
+        // sport, then confirm. All input goes through the Wii Remote.
+        static unsigned menu_frames = 0;
+        switch (++menu_frames) {
+        case 75: g_ios_kernel.SetRemoteButtons(kRemoteDown); break;
+        case 105: g_ios_kernel.SetRemoteButtons(kRemoteUp); break;
+        case 135: g_ios_kernel.SetRemoteButtons(kRemoteA); break;
+        case 84: case 114: case 150: g_ios_kernel.SetRemoteButtons(0); break;
+        default: break;
+        }
+    }
+#ifdef SPORTS_ENABLE_AURORA
+    const bool headless = !g_render;
+#else
+    constexpr bool headless = true;
+#endif
+    if (headless) {
+        if (menu && g_checkpoint == Checkpoint::SportsMenu) {
+            std::fputs("[probe] sports menu draw returned after scripted Wii Remote input\n", stderr);
+            std::_Exit(0);
+        }
+        if (player_select && drew && g_checkpoint == Checkpoint::PlayerSelect) {
+            std::fputs("[probe] player select drew after scripted Wii Remote input\n", stderr);
+            std::_Exit(0);
+        }
+    }
+    if (title && !g_drew_title) {
+        g_drew_title = true;
+        std::fputs("[probe] title scene draw returned\n", stderr);
+        if (g_checkpoint == Checkpoint::TitleScene) {
+            std::_Exit(g_ios_kernel.CompletedDiscReads() != 0 ? 0 : 1);
+        }
+    }
+}
+
+#ifdef SPORTS_ENABLE_AURORA
+void StopPresentation() {
+    sportscompiled::probe::StopHostAudio();
+    sportscompiled::probe::StopAurora();
+}
+
+void WrapSetTexCopyDst(CpuContext* ctx) {
+    sportscompiled::probe::SetAuroraTextureCopyDestination(ctx->gpr[3] & 0xFFFFu,
+        ctx->gpr[4] & 0xFFFFu, ctx->gpr[5], ctx->gpr[6] != 0);
+    func_800DEEB8(ctx);
+}
+
+void OnAuroraRetrace(CpuContext* ctx) {
+    using sportscompiled::probe::DrawnScene;
+    // VIGetCurrentFrameBuffer in RSPE01 Rev 1 reads this SDK global.
+    const uint32_t xfb = read_ram<uint32_t>(ctx->gpr[13] - 25320u);
+    const bool output_enabled =
+        (g_vi.ReadRegByOffset(sportscompiled::hw::VideoInterface::kVerticalTimingOffset) &
+         sportscompiled::hw::VideoInterface::kActiveVideoLinesMask) != 0;
+    const auto result = sportscompiled::probe::PresentAuroraXfb(xfb, output_enabled);
+    if (g_keyboard_remote) {
+        const auto remote = sportscompiled::probe::ReadAuroraRemoteInput();
+        g_ios_kernel.SetRemoteButtons(remote.buttons);
+        g_ios_kernel.SetRemotePointer(remote.camera_x, remote.camera_y, remote.pointing);
+    }
+    const bool presented = output_enabled && result.presented && result.draw_calls != 0;
+    if (presented && result.scene == DrawnScene::Title) {
+        static bool reported = false;
+        if (!reported) {
+            std::fprintf(stderr, "[probe] presented title %s 0x%08x (%u Aurora draw calls)\n",
+                         g_preview_efb ? "EFB preview at VI handoff" : "XFB", xfb, result.draw_calls);
+            reported = true;
+        }
+        if (g_checkpoint == Checkpoint::TitleHandoff) {
+            StopPresentation();
+            std::_Exit(0);
+        }
+    }
+    if (g_play_audio) {
+        const auto audio = sportscompiled::probe::GetHostAudioStatus();
+        if (audio.failed) {
+            StopPresentation();
+            std::_Exit(2);
+        }
+        if (g_checkpoint == Checkpoint::TitlePlayback && presented && result.scene == DrawnScene::Title) {
+            static unsigned title_presents_with_audio = 0;
+            title_presents_with_audio += audio.consumed_frames != 0;
+            if (audio.consumed_frames >= 2u * kAudioSampleRate && title_presents_with_audio >= 30 &&
+                g_audio_dma_nonzero_blocks >= 4000 && g_title_ax_lists >= 100 &&
+                g_audio_dma_interrupts >= 100) {
+                std::fprintf(stderr,
+                    "[probe] title SDL playback: %llu frames consumed, %llu dropped, "
+                    "%u empty periods, %u title presents during playback\n",
+                    static_cast<unsigned long long>(audio.consumed_frames),
+                    static_cast<unsigned long long>(audio.dropped_frames),
+                    audio.empty_periods, title_presents_with_audio);
+                StopPresentation();
+                std::_Exit(audio.dropped_frames == 0 && audio.empty_periods == 0 ? 0 : 1);
+            }
+        }
+    }
+    if (presented && result.scene == DrawnScene::SportsMenu) {
+        static bool reported = false;
+        if (!reported) {
+            std::fprintf(stderr, "[probe] presented sports menu XFB 0x%08x (%u Aurora draw calls)\n",
+                         xfb, result.draw_calls);
+            reported = true;
+        }
+        if (g_checkpoint == Checkpoint::SportsMenu) {
+            StopPresentation();
+            std::_Exit(0);
+        }
+    }
+    if (presented && result.scene == DrawnScene::PlayerSelect) {
+        static bool reported = false;
+        if (!reported) {
+            std::fprintf(stderr, "[probe] presented player select XFB 0x%08x (%u Aurora draw calls)\n",
+                         xfb, result.draw_calls);
+            reported = true;
+        }
+        if (g_checkpoint == Checkpoint::PlayerSelect) {
+            StopPresentation();
+            std::_Exit(0);
+        }
+    }
+    if (result.quit) {
+        StopPresentation();
+        std::_Exit(g_checkpoint == Checkpoint::None ? 0 : 1);
+    }
+}
+#endif
 
 void WrapEnableInterrupts(CpuContext* ctx) {
     func_800F18D4(ctx);
@@ -265,31 +764,73 @@ void WrapSleepThread(CpuContext* ctx) {
     // Real Wii OS enables MSR.EE inside SelectThread while putting the thread to sleep,
     // allowing pending PI/PE/DSP interrupts (e.g. GXDrawDone PE_FINISH) to fire and wake it.
     const uint32_t saved_msr = ctx->msr;
+    const bool realtime = RealtimeAudioEnabled();
+    if (!realtime) {
+        PumpAudioDma(*ctx);
+    }
     ctx->msr = saved_msr | 0x8000u;
-    const bool dispatched = DispatchPendingInterrupts(*ctx);
+    const unsigned aid_before = g_audio_dma_interrupts;
+    if (realtime) {
+        PumpAudioDma(*ctx);
+    }
+    const bool dispatched = DispatchPendingInterrupts(*ctx) || g_audio_dma_interrupts != aid_before;
     ctx->msr = (ctx->msr & ~0x8000u) | (saved_msr & 0x8000u);
 
     const bool pumped_alarm = sportscompiled::hle::OsAlarmHle::PumpBoundAlarms(ctx);
-    sportscompiled::hle::IosHle::PumpBoundCallbacks(ctx);
+    const bool pumped_ios = sportscompiled::hle::IosHle::PumpBoundCallbacks(ctx);
+    if (dispatched || pumped_alarm || pumped_ios) {
+        return; // Give the caller a chance to recheck its wait condition.
+    }
+
     uint32_t run_queue_bits =
         ctx->gpr[13] != 0u ? MemoryInline::Read32Slow(ctx->gpr[13] - 25552u) : 0u;
-    if (!dispatched && !pumped_alarm && run_queue_bits != 0u) {
+    if (run_queue_bits != 0u) {
         func_800F5260(ctx);
         return;
     }
-    if (!dispatched && !pumped_alarm && run_queue_bits == 0u) {
-        sportscompiled::hle::ViHle::PumpBoundRetrace(ctx);
-        run_queue_bits =
-            ctx->gpr[13] != 0u ? MemoryInline::Read32Slow(ctx->gpr[13] - 25552u) : 0u;
-        if (run_queue_bits != 0u) {
-            func_800F5260(ctx);
-        }
+    sportscompiled::hle::ViHle::PumpBoundRetrace(ctx);
+    run_queue_bits =
+        ctx->gpr[13] != 0u ? MemoryInline::Read32Slow(ctx->gpr[13] - 25552u) : 0u;
+    if (run_queue_bits != 0u) {
+        func_800F5260(ctx);
     }
 }
 
 } // namespace
 
 const TranslatedFunctionInfo* TranslatedFunctionRegistry::FindByAddressPtrSlow(uint32_t address) {
+    if (IsRemoteCheckpoint() && address == kAddrKpadRead) {
+        static const TranslatedFunctionInfo entry{
+            .address = kAddrKpadRead, .rawCpuInvoker = &WrapKpadRead};
+        return &entry;
+    }
+#ifdef SPORTS_ENABLE_AURORA
+    if (g_render && address == kAddrSetTexCopyDst) {
+        static const TranslatedFunctionInfo tex_copy_entry{
+            .address = kAddrSetTexCopyDst, .rawCpuInvoker = &WrapSetTexCopyDst};
+        return &tex_copy_entry;
+    }
+#endif
+    if (address == kAddrMainLoop) {
+        static const TranslatedFunctionInfo main_loop_entry{
+            .address = kAddrMainLoop, .rawCpuInvoker = &WrapMainLoop};
+        return &main_loop_entry;
+    }
+    if (address == kAddrMeasureEndFrame) {
+        static const TranslatedFunctionInfo end_frame_entry{
+            .address = kAddrMeasureEndFrame, .rawCpuInvoker = &WrapMeasureEndFrame};
+        return &end_frame_entry;
+    }
+    if (address == kAddrSceneEnter) {
+        static const TranslatedFunctionInfo scene_enter_entry{
+            .address = kAddrSceneEnter, .rawCpuInvoker = &WrapSceneEnter};
+        return &scene_enter_entry;
+    }
+    if (address == kAddrSceneDraw) {
+        static const TranslatedFunctionInfo scene_draw_entry{
+            .address = kAddrSceneDraw, .rawCpuInvoker = &WrapSceneDraw};
+        return &scene_draw_entry;
+    }
     if (address == kAddrEnableInterrupts) {
         static thread_local TranslatedFunctionInfo enable_irq_entry{};
         enable_irq_entry =
@@ -453,6 +994,11 @@ void Write32Slow(uint32_t address, uint32_t value) {
         g_gx.WriteFifo32(value);
         return;
     }
+    if (address == sportscompiled::hw::ProcessorInterface::kRegCpFifoWrite) {
+        // The SDK switches the CPU FIFO and resets the write-gather pipe when
+        // it starts recording a display list. Discard its uncommitted tail.
+        g_gx.ResetWriteGatherPipe();
+    }
     if (IsMmioAddress(address)) {
         if (g_vi.Write32(address, value) || g_ai.Write32(address, value) ||
             g_dsp.Write32(address, value) || g_interrupt_controllers.Write32(address, value) ||
@@ -602,6 +1148,9 @@ void InvokeInterruptHandler(CpuContext& cpu, uint32_t index, uint32_t handler) {
     cpu.gpr[4] = guest_os_ctx;
     cpu.msr = saved_msr & ~0x8000u;
     InvokeIndirectCpu(handler, &cpu);
+    if (AudioDmaEnabled() && g_drew_title && index == kInterruptIndexDspAi) {
+        ++g_audio_dma_interrupts;
+    }
     MemoryInline::Write32Slow(0x800000D4u, saved_cur_ctx);
     MemoryInline::Write32Slow(0x800000C0u, saved_cur_ctx_phys);
 
@@ -654,9 +1203,106 @@ void OnPendingInterrupt(bool pending, void*) {
     }
 }
 
+bool ReadExtractedDisc(uint64_t offset, std::span<uint8_t> out, void* user_data) {
+    const auto& disc = *static_cast<const sportscompiled::hle::ExtractedDisc*>(user_data);
+    if (!disc.Read(offset, out)) {
+        std::fprintf(stderr, "[probe] unsupported disc read at byte offset 0x%llx (%zu bytes)\n",
+                     static_cast<unsigned long long>(offset), out.size());
+        return false;
+    }
+    if (g_ios_kernel.CompletedDiscReads() == 0) {
+        std::fprintf(stderr, "[probe] first disc read at byte offset 0x%llx (%zu bytes)\n",
+                     static_cast<unsigned long long>(offset), out.size());
+    }
+    if (!g_read_title_music) {
+        const auto* file = disc.FileAt(offset);
+        if (file != nullptr && file->filename() == "RP_SportsCommon_Bgm_Title.t.32.c4.brstm") {
+            g_read_title_music = true;
+            std::fputs("[probe] read title music stream from disc\n", stderr);
+        }
+    }
+    return true;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const bool mount_disc = argc >= 3 && std::string_view(argv[1]) == "--disc-dir";
+    bool valid_options = argc == 1 || (argc == 3 && mount_disc);
+    if (mount_disc && argc >= 4) {
+        const std::string_view option = argv[3];
+        valid_options = argc == 4;
+        if (option == "--check-frame") {
+            g_checkpoint = Checkpoint::Frame;
+        } else if (option == "--check-title-scene") {
+            g_checkpoint = Checkpoint::TitleScene;
+        } else if (option == "--check-audio-dma") {
+            g_checkpoint = Checkpoint::AudioDma;
+        } else if (option == "--check-title-audio") {
+            g_checkpoint = Checkpoint::TitleAudio;
+            valid_options = argc == 5 && argv[4][0] != '\0';
+            if (valid_options) {
+                g_title_pcm_path = argv[4];
+            }
+        } else if (option == "--check-remote-buttons") {
+            g_checkpoint = Checkpoint::RemoteButtons;
+        } else if (option == "--check-sports-menu" || option == "--check-player-select") {
+            g_checkpoint = option == "--check-sports-menu" ? Checkpoint::SportsMenu : Checkpoint::PlayerSelect;
+#ifdef SPORTS_ENABLE_AURORA
+            if (argc == 5 && std::string_view(argv[4]) == "--render") {
+                g_render = true;
+                valid_options = true;
+            }
+#endif
+#ifdef SPORTS_ENABLE_AURORA
+        } else if (option == "--preview-title" || option == "--render" ||
+                   option == "--check-title-handoff" || option == "--check-title-playback") {
+            g_render = true;
+            g_preview_efb = option == "--preview-title";
+            if (option == "--check-title-handoff") {
+                g_checkpoint = Checkpoint::TitleHandoff;
+            } else if (option == "--check-title-playback") {
+                g_checkpoint = Checkpoint::TitlePlayback;
+                g_play_audio = true;
+            } else if (option == "--render") {
+                valid_options = true;
+                for (int i = 4; i < argc; ++i) {
+                    const std::string_view flag = argv[i];
+                    if (flag == "--audio" && !g_play_audio) {
+                        g_play_audio = true;
+                    } else if (flag == "--keyboard" && !g_keyboard_remote) {
+                        g_keyboard_remote = true;
+                    } else {
+                        valid_options = false;
+                        break;
+                    }
+                }
+            }
+#endif
+        } else {
+            valid_options = false;
+        }
+    }
+    if (!valid_options) {
+        std::fprintf(stderr, "Usage: %s [--disc-dir PATH [--check-frame|--check-title-scene|--check-audio-dma"
+                     "|--check-title-audio WAV|--check-remote-buttons|--check-sports-menu|--check-player-select"
+#ifdef SPORTS_ENABLE_AURORA
+                     " [--render]|--preview-title|--render [--audio] [--keyboard]"
+                     "|--check-title-handoff|--check-title-playback"
+#endif
+                     "]]\n",
+                     argv[0]);
+        return 2;
+    }
+    sportscompiled::hle::ExtractedDisc disc;
+    if (mount_disc) {
+        std::string error;
+        if (!disc.Mount(argv[2], error)) {
+            std::fprintf(stderr, "[probe] could not mount disc: %s\n", error.c_str());
+            return 2;
+        }
+    }
+
     if (!initialize_guest_memory()) {
         return 2;
     }
@@ -664,8 +1310,34 @@ int main() {
     g_pi.SetPendingInterruptCallback(OnPendingInterrupt, nullptr);
     g_vi.SetMirrorWriteCallback(MirrorWrite16, nullptr);
     g_gx.SetMirrorWriteCallback(MirrorWrite16, nullptr);
+    g_gx.SetDisplayListReader(ReadGxDisplayList, nullptr);
+    g_gx.SetFifoMemoryWriter(WriteGxFifoMemory, nullptr);
+    if (AudioDmaEnabled()) {
+        g_dsp.SetAudioDmaCallbacks({DmaReadGuestRam, ObserveAudioDma, nullptr});
+        g_dsp.SetAxCommandListCallback(RunAxCommandList, nullptr);
+    }
+    if (IsRemoteCheckpoint() || g_keyboard_remote) {
+        g_ios_kernel.EnableRemoteFixture();
+    }
     InitializeDataSections();
     sportscompiled::hw::SeedWiiBootState();
+    if (mount_disc) {
+        // The retail SDK takes its FST and arena upper bound from OSBootInfo
+        // before DVDInit. Reserve the table above the MEM1 heap.
+        const auto fst = disc.FileSystemTable();
+        const uint32_t mem1_end = Memory::kMem1CachedBase + Memory::kMem1Size;
+        const uint32_t fst_start = (mem1_end - static_cast<uint32_t>(fst.size())) & ~31u;
+        if (!DmaWriteGuestRam(fst_start, fst.data(), fst.size(), nullptr)) {
+            std::fputs("[probe] could not install disc filesystem table in MEM1\n", stderr);
+            return 2;
+        }
+        write_ram<uint32_t>(0x80000034u, fst_start); // arenaHi
+        write_ram<uint32_t>(0x80000038u, fst_start); // fstStart
+        write_ram<uint32_t>(0x8000003Cu, static_cast<uint32_t>(fst.size()));
+        g_ios_kernel.SetDiscReader(ReadExtractedDisc, &disc);
+        g_disc_mounted = true;
+        std::fprintf(stderr, "[probe] mounted RSPE01 Rev 1 filesystem (%zu bytes)\n", fst.size());
+    }
     g_interrupt_controllers.Exi().SetMemoryCallbacks({DmaReadGuestRam, DmaWriteGuestRam, nullptr});
     sportscompiled::hle::ExiHle::Bind(&g_exi_hle);
     sportscompiled::hle::IosHle::Bind(&g_ios_hle);
@@ -673,11 +1345,32 @@ int main() {
     g_os_thread_hle.SetCallbacks(&func_800EE9DC, &func_800F472C, &func_800F4998);
     sportscompiled::hle::OsThreadHle::Bind(&g_os_thread_hle);
     sportscompiled::hle::ViHle::Bind(&g_vi_hle);
+#ifdef SPORTS_ENABLE_AURORA
+    if (g_render) {
+        if (!sportscompiled::probe::StartAurora(argv[0], SPORTS_AURORA_CACHE_DIR, g_preview_efb)) {
+            return 2;
+        }
+        if (g_play_audio && !sportscompiled::probe::StartHostAudio()) {
+            StopPresentation();
+            return 2;
+        }
+        g_gx.SetPacketCallback(sportscompiled::probe::SubmitAuroraPacket, &g_gx);
+        g_vi_hle.SetRetraceCallback(OnAuroraRetrace);
+        if (g_keyboard_remote) {
+            std::fputs("[probe] desktop remote: mouse=pointer, click/Z=A, X=B, Enter=A+B, arrows=D-pad\n", stderr);
+        }
+    }
+#endif
 
     std::fprintf(stderr, "[probe] entering translated Wii Sports startup at 0x%08x\n", kEntry);
     CpuContext& cpu = GetPersistentCpuContext();
     cpu.pc = kEntry;
     InvokeDirectCpu<kEntry>(&cpu);
+#ifdef SPORTS_ENABLE_AURORA
+    if (g_render) {
+        StopPresentation();
+    }
+#endif
     std::fputs("[probe] translated startup returned\n", stderr);
-    return 0;
+    return g_checkpoint == Checkpoint::None ? 0 : 1;
 }

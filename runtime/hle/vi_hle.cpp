@@ -77,14 +77,16 @@ void ViHle::PumpBoundRetrace(CpuContext* ctx) {
         ctx->msr = saved_msr;
     }
 
-    OsAlarmHle::PumpBoundAlarms(ctx);
-    IosHle::PumpBoundCallbacks(ctx);
-
     const uint32_t after = MemoryInline::Read32Slow(r13 - 25252u);
     if (after == before) {
         std::fprintf(stderr, "[vi] warning: VIWaitForRetrace did not advance retrace count (%u)\n",
                      before);
+    } else if (instance_->retrace_callback_ != nullptr) {
+        instance_->retrace_callback_(ctx);
     }
+
+    OsAlarmHle::PumpBoundAlarms(ctx);
+    IosHle::PumpBoundCallbacks(ctx);
 }
 
 void ViHle::InvokeWaitForRetrace(CpuContext* ctx) {

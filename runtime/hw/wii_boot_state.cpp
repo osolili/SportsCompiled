@@ -16,7 +16,8 @@ constexpr uint32_t kCpuClockHz = 729000000u;
 void SeedWiiBootState() noexcept {
     // Wii Sports USA Rev 1 disc header & boot info.
     MemoryInline::Write32Slow(0x80000000u, 0x52535045u); // 'RSPE'
-    MemoryInline::Write32Slow(0x80000004u, 0x30310000u); // '01\0\0'
+    MemoryInline::Write32Slow(0x80000004u, 0x30310001u); // maker '01', disc 0, revision 1
+    MemoryInline::Write32Slow(0x80000018u, 0x5D1C9EA3u); // Wii disc magic
     MemoryInline::Write32Slow(0x80000020u, 0x0D15EA5Eu); // OS_BOOT_MAGIC_BOOTROM
     MemoryInline::Write32Slow(0x80000028u, kMem1Size);
     MemoryInline::Write32Slow(0x8000002Cu, 0x00000012u); // Retail Wii console type

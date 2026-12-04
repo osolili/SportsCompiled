@@ -1,0 +1,430 @@
+#include "hle/bt_hci_device.h"
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstring>
+#include <initializer_list>
+#include <vector>
+
+namespace {
+
+using namespace sportscompiled::hle;
+using Bytes = std::vector<uint8_t>;
+
+constexpr std::array<uint8_t, 6> kAddress{0x01, 0x00, 0x00, 0xA9, 0x1E, 0x00};
+constexpr uint16_t kHandle = 0x000B;
+constexpr uint8_t kEvents = BtHciDevice::kEpEvents;
+constexpr uint8_t kIn = BtHciDevice::kEpAclIn;
+constexpr uint8_t kOut = BtHciDevice::kEpAclOut;
+
+void PutLe16(Bytes& bytes, uint16_t value) {
+    bytes.push_back(static_cast<uint8_t>(value));
+    bytes.push_back(static_cast<uint8_t>(value >> 8u));
+}
+
+uint16_t Le16(const Bytes& b, size_t offset) {
+    return b.at(offset) | (b.at(offset + 1u) << 8u);
+}
+
+class Fixture {
+public:
+    BtHciDevice dev;
+
+    explicit Fixture(bool enabled = true) {
+        dev.EnableRemoteFixture(enabled);
+        dev.Open();
+    }
+
+    void Hci(uint16_t code, Bytes payload = {}) {
+        Bytes command;
+        PutLe16(command, code);
+        command.push_back(static_cast<uint8_t>(payload.size()));
+        command.insert(command.end(), payload.begin(), payload.end());
+        ram[0x60] = 0x20;
+        ram[0x64] = static_cast<uint8_t>(command.size());
+        ram[0x65] = static_cast<uint8_t>(command.size() >> 8u);
+        Vec(0, 0x60, 1);
+        Vec(4, 0x64, 2);
+        Vec(6, 0x100, command.size());
+        std::copy(command.begin(), command.end(), ram.begin() + 0x100);
+        const auto result = dev.Ioctlv(BtHciDevice::kUsbCtrlMsg, 6, 1, 0x08, 0, 0, false,
+                                       memory, completions);
+        assert(result.ios_return == 0 && result.callback_result == static_cast<int>(command.size()));
+    }
+
+    void AddrHci(uint16_t code, const Bytes& rest) {
+        Bytes payload(kAddress.begin(), kAddress.end());
+        payload.insert(payload.end(), rest.begin(), rest.end());
+        Hci(code, payload);
+    }
+
+    void SendAcl(uint16_t cid, Bytes body, size_t split = 0u) {
+        Bytes l2cap;
+        PutLe16(l2cap, static_cast<uint16_t>(body.size()));
+        PutLe16(l2cap, cid);
+        l2cap.insert(l2cap.end(), body.begin(), body.end());
+        if (split != 0u) {
+            assert(split < l2cap.size());
+            Fragment(0x2000, std::span{l2cap}.first(split));
+            Fragment(0x1000, std::span{l2cap}.subspan(split));
+        } else {
+            Fragment(0x2000, l2cap);
+        }
+    }
+
+    void Fragment(uint16_t flags, std::span<const uint8_t> body) {
+        Bytes packet;
+        PutLe16(packet, kHandle | flags);
+        PutLe16(packet, static_cast<uint16_t>(body.size()));
+        packet.insert(packet.end(), body.begin(), body.end());
+        std::copy(packet.begin(), packet.end(), ram.begin() + 0x100);
+        const auto result = Transfer(kOut, packet.size(), 0x100, false);
+        assert(result.ios_return == 0 && result.callback_result == static_cast<int>(packet.size()));
+    }
+
+    void Signal(uint8_t code, uint8_t id, Bytes body) {
+        Bytes signal{code, id};
+        PutLe16(signal, static_cast<uint16_t>(body.size()));
+        signal.insert(signal.end(), body.begin(), body.end());
+        SendAcl(1, signal);
+    }
+
+    Bytes Poll(uint8_t endpoint) {
+        // Post only the requested endpoint. This also verifies HCI completion
+        // precedence when credit events and ACL replies are both available.
+        assert(endpoint == kEvents || endpoint == kIn);
+        const uint32_t dest = endpoint == kEvents ? 0x300u : 0x700u;
+        bool& held = endpoint == kEvents ? held_event : held_acl;
+        if (!held) {
+            const auto outcome = Transfer(endpoint, 512, dest, true);
+            assert(outcome.ios_return == 0 && !outcome.invoke_callback && completions.empty());
+            held = true;
+        }
+        BtAsyncCompletion completion;
+        if (!dev.PopReadyCompletion(completion, memory)) {
+            return {};
+        }
+        assert(completion.callback == endpoint && completion.result >= 2);
+        held = false;
+        return {ram.begin() + dest, ram.begin() + dest + completion.result};
+    }
+
+    Bytes Event(uint8_t code) {
+        const Bytes bytes = Poll(kEvents);
+        assert(bytes.size() >= 2 && bytes[0] == code && bytes[1] == bytes.size() - 2u);
+        return {bytes.begin() + 2, bytes.end()};
+    }
+
+    void Complete(uint16_t opcode, Bytes response) {
+        auto body = Event(0x0E);
+        assert(body.size() >= 3 && body[0] == 1 && Le16(body, 1) == opcode);
+        assert(Bytes(body.begin() + 3, body.end()) == response);
+    }
+
+    void Status(uint16_t opcode, uint8_t status = 0u) {
+        assert((Event(0x0F) == Bytes{status, 1, static_cast<uint8_t>(opcode),
+                                    static_cast<uint8_t>(opcode >> 8)}));
+    }
+
+    void Credits(uint8_t packets = 1u) {
+        assert((Event(0x13) == Bytes{1, 0x0B, 0, packets, 0}));
+    }
+
+    Bytes Data(uint16_t cid) {
+        const auto bytes = Poll(kIn);
+        assert(bytes.size() >= 8 && Le16(bytes, 0) == 0x200Bu);
+        assert(Le16(bytes, 2) == bytes.size() - 4u && Le16(bytes, 4) == bytes.size() - 8u);
+        assert(Le16(bytes, 6) == cid);
+        return {bytes.begin() + 8, bytes.end()};
+    }
+
+private:
+    std::array<uint8_t, 0x1000> ram{};
+    std::vector<BtAsyncCompletion> completions;
+    bool held_event = false;
+    bool held_acl = false;
+
+    static bool Read(uint32_t address, uint8_t* dst, size_t size, void* ptr) {
+        auto& self = *static_cast<Fixture*>(ptr);
+        assert(address <= self.ram.size() && size <= self.ram.size() - address);
+        std::memcpy(dst, self.ram.data() + address, size);
+        return true;
+    }
+
+    static bool Write(uint32_t address, const uint8_t* src, size_t size, void* ptr) {
+        auto& self = *static_cast<Fixture*>(ptr);
+        assert(address <= self.ram.size() && size <= self.ram.size() - address);
+        std::memcpy(self.ram.data() + address, src, size);
+        return true;
+    }
+
+    void Be32(size_t address, uint32_t value) {
+        for (size_t i = 0; i < 4u; ++i) {
+            ram.at(address + i) = static_cast<uint8_t>(value >> (24u - 8u * i));
+        }
+    }
+
+    void Vec(size_t index, uint32_t address, uint32_t size) {
+        Be32(0x08 + 8 * index, address);
+        Be32(0x0C + 8 * index, size);
+    }
+
+    BtTransferOutcome Transfer(uint8_t ep, size_t size, uint32_t dest, bool async) {
+        ram[0x60] = ep;
+        ram[0x64] = static_cast<uint8_t>(size >> 8u);
+        ram[0x65] = static_cast<uint8_t>(size);
+        Vec(0, 0x60, 1);
+        Vec(1, 0x64, 2);
+        Vec(2, dest, size);
+        const uint32_t cmd = ep == kEvents ? BtHciDevice::kUsbIntrMsg : BtHciDevice::kUsbBlkMsg;
+        return dev.Ioctlv(cmd, 2, 1, 0x08, ep, 0, async, memory, completions);
+    }
+
+    const BtGuestMemory memory{this, &Read, &Write};
+};
+
+void TestOptInAndSysconf() {
+    constexpr char name[] = "Nintendo RVL-CNT-01";
+    std::array<uint8_t, 0x461> expected{};
+    expected[0] = 1;
+    for (const size_t slot : {0x001u, 0x2BDu}) {
+        std::reverse_copy(kAddress.begin(), kAddress.end(), expected.begin() + slot);
+        std::memcpy(expected.data() + slot + 6u, name, sizeof(name));
+    }
+    assert(BtHciDevice::RemoteDeviceInfo() == expected);
+
+    Fixture disabled(false);
+    disabled.Hci(0x0C0D, {0, 0, 0, 0, 0, 0, 1});
+    disabled.Complete(0x0C0D, {0, 16, 0, 0, 0});
+    disabled.Hci(0x0C1A, {2});
+    disabled.Complete(0x0C1A, {0});
+    assert(disabled.Poll(kEvents).empty());
+}
+
+void AcceptRemoteConnection(Fixture& bt) {
+    bt.Hci(0x0C1A, {2}); // inquiry scan is not needed for pre-registered remotes
+    bt.Complete(0x0C1A, {0});
+    const auto request = bt.Event(0x04);
+    assert((request == Bytes{1, 0, 0, 0xA9, 0x1E, 0, 0x04, 0x25, 0, 1}));
+    bt.AddrHci(0x0409, {0});
+    bt.Status(0x0409);
+    assert((bt.Event(0x12) == Bytes{0, 1, 0, 0, 0xA9, 0x1E, 0, 0}));
+    assert((bt.Event(0x03) == Bytes{0, 0x0B, 0, 1, 0, 0, 0xA9, 0x1E, 0, 1, 0}));
+}
+
+void ConfigureRemoteChannels(Fixture& bt) {
+    for (uint8_t channel = 0; channel < 2; ++channel) {
+        const uint8_t local_cid = 0x40 + channel;
+        const uint8_t guest_cid = 0x60 + channel;
+        const auto connect = bt.Data(1);
+        assert(connect[0] == 2 && connect[2] == 4 && connect[4] == 0x11 + channel * 2 &&
+               Le16(connect, 6) == local_cid);
+        bt.Signal(3, connect[1], {guest_cid, 0, local_cid, 0, 0, 0, 0, 0});
+        bt.Credits();
+        const auto configure = bt.Data(1);
+        assert(configure[0] == 4 && Le16(configure, 4) == guest_cid);
+        bt.Signal(4, 0xC0, {local_cid, 0, 0, 0, 1, 2, 0x00, 0x02});
+        bt.Signal(5, configure[1], {local_cid, 0, 0, 0, 0, 0});
+        bt.Credits(2);
+        assert((bt.Data(1) == Bytes{5, 0xC0, 6, 0, guest_cid, 0, 0, 0, 0, 0}));
+    }
+    assert((bt.Data(0x61) == Bytes{0xA1, 0x30, 0, 0}));
+}
+
+Bytes IrReport(uint16_t buttons = 0, std::initializer_list<uint8_t> dots = {}) {
+    Bytes report{0xA1, 0x33};
+    PutLe16(report, buttons);
+    report.insert(report.end(), {0x80, 0x80, 0x9A}); // nominal accelerometer
+    report.insert(report.end(), dots);
+    report.resize(19u, 0xFF);
+    return report;
+}
+
+void ConfigureInputReport(Fixture& bt, uint8_t command, Bytes data, uint16_t buttons = 0u) {
+    Bytes request{0xA2, command};
+    request.insert(request.end(), data.begin(), data.end());
+    bt.SendAcl(0x41, request);
+    bt.Credits();
+    Bytes response{0xA1, 0x22};
+    PutLe16(response, buttons);
+    response.insert(response.end(), {command, 0u});
+    assert(bt.Data(0x61) == response);
+}
+
+void TestPairSetupAndInput() {
+    Fixture bt;
+    bt.Hci(0x0C03);
+    bt.Complete(0x0C03, {0});
+    bt.Hci(0x0C0D, {0, 0, 0, 0, 0, 0, 1});
+    const auto keys = bt.Event(0x15);
+    assert(keys.size() == 23 && keys[0] == 1 &&
+           std::equal(kAddress.begin(), kAddress.end(), keys.begin() + 1));
+    const Bytes key(keys.begin() + 7, keys.end());
+    bt.Complete(0x0C0D, {0, 1, 0, 1, 0});
+    assert(bt.Poll(kEvents).empty());
+    // The pinned Rev 1 WUD imports keys, installs the BCM2045 runtime
+    // patch for revision 167 and then resets HCI before enabling page scan.
+    bt.Hci(0x0C03);
+    bt.Complete(0x0C03, {0});
+    AcceptRemoteConnection(bt);
+
+    bt.Hci(0x0411, {0x0B, 0});
+    bt.Status(0x0411);
+    assert(bt.Event(0x17) == Bytes(kAddress.begin(), kAddress.end()));
+    bt.AddrHci(0x040B, key);
+    bt.Complete(0x040B, {0, 1, 0, 0, 0xA9, 0x1E, 0});
+    assert((bt.Event(0x06) == Bytes{0, 0x0B, 0}));
+    bt.Hci(0x0413, {0x0B, 0, 1});
+    bt.Status(0x0413);
+    assert((bt.Event(0x08) == Bytes{0, 0x0B, 0, 1}));
+
+    ConfigureRemoteChannels(bt);
+
+    // The title wants 0x30 initially. Verify mode/LED ACK, then request status
+    // using a fragmented ACL OUT PDU and verify both host transmit credits.
+    bt.SendAcl(0x41, {0xA2, 0x12, 0x06, 0x30});
+    bt.Credits();
+    assert((bt.Data(0x61) == Bytes{0xA1, 0x22, 0, 0, 0x12, 0}));
+    assert((bt.Data(0x61) == Bytes{0xA1, 0x30, 0, 0}));
+    bt.SendAcl(0x41, {0xA2, 0x11, 0x12});
+    bt.Credits();
+    assert((bt.Data(0x61) == Bytes{0xA1, 0x22, 0, 0, 0x11, 0}));
+    bt.SendAcl(0x41, {0xA2, 0x15, 0}, 3);
+    bt.Credits(2);
+    assert((bt.Data(0x61) == Bytes{0xA1, 0x20, 0, 0, 0x10, 0, 0, 0xC0}));
+    assert((bt.Data(0x61) == Bytes{0xA1, 0x30, 0, 0}));
+
+    // Rev1 probes a development-only EEPROM address before reading retail
+    // configuration and two 0x38-byte game-info records.
+    bt.SendAcl(0x41, {0xA2, 0x17, 0, 0, 0x17, 0x70, 0, 1});
+    bt.Credits();
+    auto answer = bt.Data(0x61);
+    assert(answer.size() == 23 && answer[1] == 0x21 && answer[4] == 0xF8 &&
+           answer[5] == 0x17 && answer[6] == 0x70);
+    for (const uint8_t offset : {0x2A, 0x62, 0x00}) {
+        const uint8_t length = offset == 0 ? 42 : 56;
+        bt.SendAcl(0x41, {0xA2, 0x17, 0, 0, 0, offset, 0, length});
+        bt.Credits();
+        Bytes read;
+        for (uint8_t i = 0; i < length; i += 16) {
+            answer = bt.Data(0x61);
+            const uint8_t chunk = std::min<int>(16, length - i);
+            assert(answer.size() == 23 && answer[1] == 0x21 && answer[4] == (chunk - 1) * 16 &&
+                   answer[5] == 0 && answer[6] == offset + i);
+            read.insert(read.end(), answer.begin() + 7, answer.begin() + 7 + chunk);
+        }
+        if (offset == 0u) {
+            assert((Bytes(read.begin() + 22, read.begin() + 32) ==
+                    Bytes{0x80, 0x80, 0x80, 0, 0x9A, 0x9A, 0x9A, 0, 0, 0xA3}));
+            assert(std::equal(read.begin() + 22, read.begin() + 32, read.begin() + 32));
+        } else {
+            assert(std::all_of(read.begin(), read.end(), [](uint8_t b) { return b == 0; }));
+        }
+    }
+    bt.SendAcl(0x41, {0xA2, 0x16, 0, 0, 0, 0x62, 3, 0x11, 0x22, 0x33});
+    bt.Credits();
+    assert((bt.Data(0x61) == Bytes{0xA1, 0x22, 0, 0, 0x16, 0}));
+    bt.SendAcl(0x41, {0xA2, 0x17, 0, 0, 0, 0x62, 0, 3});
+    bt.Credits();
+    answer = bt.Data(0x61);
+    assert(answer[4] == 0x20 && answer[7] == 0x11 && answer[8] == 0x22 && answer[9] == 0x33);
+
+    // Eleven read replies don't all fit in the ten-packet ACL IN queue; the
+    // last chunk and button report must be delivered after the queue frees.
+    bt.SendAcl(0x41, {0xA2, 0x17, 0, 0, 0, 0x80, 0, 0xB0});
+    bt.Credits();
+    bt.dev.SetRemoteButtons(0x0C00);
+    for (uint16_t address = 0x80; address < 0x130; address += 16) {
+        answer = bt.Data(0x61);
+        assert(answer[1] == 0x21 && answer[4] == 0xF0 &&
+               (answer[5] * 256u + answer[6]) == address);
+    }
+    assert((bt.Data(0x61) == Bytes{0xA1, 0x30, 0, 0x0C}));
+    assert(bt.Poll(kIn).empty()); // no unbounded idle traffic
+    bt.dev.SetRemoteButtons(0x0C00);
+    assert((bt.Data(0x61) == Bytes{0xA1, 0x30, 0, 0x0C})); // held sample
+    bt.dev.SetRemoteButtons(0);
+    assert((bt.Data(0x61) == Bytes{0xA1, 0x30, 0, 0}));
+    ConfigureInputReport(bt, 0x12, {0x06, 0x31});
+    assert((bt.Data(0x61) == Bytes{0xA1, 0x31, 0, 0, 0x80, 0x80, 0x9A}));
+    bt.dev.SetRemotePointer(512u, 384u, true);
+    assert(bt.Poll(kIn).empty()); // pointing does not schedule non-IR reports
+    ConfigureInputReport(bt, 0x12, {0x06, 0x33});
+    assert(bt.Data(0x61) == IrReport()); // all four dots invisible with IR disabled
+
+    // At sensor center the two dots are (464,384) and (560,384), both size 4.
+    const std::initializer_list<uint8_t> centered{0xD0, 0x80, 0x54, 0x30, 0x80, 0x64};
+    ConfigureInputReport(bt, 0x13, {0x06});
+    assert(bt.Data(0x61) == IrReport(0, centered));
+    bt.dev.SetRemoteButtons(0x0C00);
+    assert(bt.Data(0x61) == IrReport(0x0C00, centered));
+    bt.dev.SetRemotePointer(1024u, 384u, true);
+    assert(bt.Data(0x61) == IrReport(0x0C00));
+    bt.dev.SetRemotePointer(512u, 768u, true);
+    assert(bt.Data(0x61) == IrReport(0x0C00));
+    bt.dev.SetRemotePointer(0u, 0u, true); // clamped dots (0,1) and (96,1)
+    assert(bt.Data(0x61) == IrReport(0x0C00, {0x00, 0x01, 0x04, 0x60, 0x01, 0x04}));
+    bt.dev.SetRemotePointer(1023u, 767u, true); // clamped dots (926,767) and (1022,767)
+    assert(bt.Data(0x61) == IrReport(0x0C00, {0x9E, 0xFF, 0xB4, 0xFE, 0xFF, 0xB4}));
+    bt.dev.SetRemotePointer(512u, 384u, false);
+    bt.dev.SetRemoteButtons(0);
+    assert(bt.Data(0x61) == IrReport());
+    assert(bt.Poll(kIn).empty()); // updates coalesce, with no idle traffic
+    bt.dev.SetRemotePointer(512u, 384u, true);
+    assert(bt.Data(0x61) == IrReport(0, centered));
+    ConfigureInputReport(bt, 0x13, {0x02});
+    assert(bt.Data(0x61) == IrReport()); // disabling IR hides a still-visible pointer
+
+    bt.Hci(0x0406, {0x0B, 0, 0x13});
+    bt.Status(0x0406);
+    assert((bt.Event(0x05) == Bytes{0, 0x0B, 0, 0x16}));
+    assert(bt.Poll(kEvents).empty()); // no unsolicited reconnect in the same HCI session
+    bt.dev.SetRemotePointer(512u, 384u, true); // staged before resetting HCI
+    bt.Hci(0x0C03);
+    bt.Complete(0x0C03, {0});
+    bt.AddrHci(0x0C0D, {0});
+    assert(bt.Event(0x15) == keys);
+    bt.Complete(0x0C0D, {0, 1, 0, 1, 0});
+    AcceptRemoteConnection(bt);
+    ConfigureRemoteChannels(bt);
+    ConfigureInputReport(bt, 0x13, {0x06});
+    ConfigureInputReport(bt, 0x12, {0x06, 0x33});
+    assert(bt.Data(0x61) == IrReport()); // reset discards the previous pointer
+}
+
+void TestPairingWithPinAndUnknownChannel() {
+    Fixture bt;
+    bt.AddrHci(0x0C12, {0});
+    bt.Complete(0x0C12, {0, 1, 0});
+    bt.Hci(0x0C0D, {0, 0, 0, 0, 0, 0, 1});
+    bt.Complete(0x0C0D, {0, 1, 0, 0, 0});
+    bt.AddrHci(0x0405, {0, 0, 1, 0, 0, 0, 1});
+    bt.Status(0x0405);
+    assert(bt.Event(0x03).at(0) == 0);
+    bt.Hci(0x0411, {0x0B, 0});
+    bt.Status(0x0411);
+    bt.Event(0x17);
+    bt.AddrHci(0x040C, {});
+    bt.Complete(0x040C, {0, 1, 0, 0, 0xA9, 0x1E, 0});
+    bt.Event(0x16);
+    bt.AddrHci(0x040D, {6, 0x11, 0x22, 0x33, 0x44, 0x17, 0,
+                       0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+    bt.Complete(0x040D, {0, 1, 0, 0, 0xA9, 0x1E, 0});
+    assert(bt.Event(0x18).size() == 23);
+    assert((bt.Event(0x06) == Bytes{0, 0x0B, 0}));
+    bt.Signal(2, 9, {1, 0, 0x58, 0}); // no SDP on this known-device path
+    bt.Credits();
+    assert((bt.Data(1) == Bytes{3, 9, 8, 0, 0, 0, 0x58, 0, 2, 0, 0, 0}));
+    bt.Signal(2, 10, {0x11, 0, 0x58, 0});
+    bt.Credits();
+    assert((bt.Data(1) == Bytes{3, 10, 8, 0, 0x40, 0, 0x58, 0, 0, 0, 0, 0}));
+}
+
+} // namespace
+
+int main() {
+    TestOptInAndSysconf();
+    TestPairSetupAndInput();
+    TestPairingWithPinAndUnknownChannel();
+}

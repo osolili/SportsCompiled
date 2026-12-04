@@ -1,0 +1,139 @@
+cmake_minimum_required(VERSION 3.28)
+project(sportscompiled_renderer LANGUAGES C CXX)
+
+if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "The Aurora renderer project currently targets Linux.")
+endif()
+
+get_filename_component(SPORTS_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+set(SPORTS_AURORA_SOURCE_DIR "${SPORTS_ROOT}/third_party/wiicompiled/aurora-main" CACHE PATH
+    "Checkout of the Aurora revision in deps.lock")
+set(SPORTS_STARTUP_PROBE_OBJECTS "" CACHE STRING "Absolute startup-probe object paths (CMake list)")
+set(SPORTS_STARTUP_PROBE_OBJECT_LIST "" CACHE FILEPATH "Manifest of startup-probe object paths, one absolute path per line")
+set(SPORTS_STARTUP_PROBE_SOURCES "" CACHE STRING "Additional startup-probe source paths (CMake list)")
+option(SPORTS_BUILD_AURORA_SMOKE "Build the X11 presentation smoke fixture" ON)
+
+find_package(Git REQUIRED)
+file(STRINGS "${SPORTS_ROOT}/deps.lock" lock_entries)
+set(in_aurora FALSE)
+foreach (entry IN LISTS lock_entries)
+    if (entry STREQUAL "[aurora]")
+        set(in_aurora TRUE)
+    elseif (entry MATCHES "^\\[")
+        set(in_aurora FALSE)
+    elseif (in_aurora AND entry MATCHES "^commit = ([0-9a-f]+)$")
+        set(aurora_pin "${CMAKE_MATCH_1}")
+        break()
+    endif()
+endforeach()
+if (NOT aurora_pin)
+    message(FATAL_ERROR "No Aurora commit in deps.lock.")
+endif()
+if (NOT EXISTS "${SPORTS_AURORA_SOURCE_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR "Check out Aurora at ${aurora_pin} in ${SPORTS_AURORA_SOURCE_DIR}.")
+endif()
+execute_process(
+    COMMAND "${GIT_EXECUTABLE}" -C "${SPORTS_AURORA_SOURCE_DIR}" rev-parse --verify HEAD
+    RESULT_VARIABLE aurora_git_result
+    OUTPUT_VARIABLE aurora_head
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET)
+if (NOT aurora_git_result EQUAL 0 OR NOT aurora_head STREQUAL aurora_pin)
+    message(FATAL_ERROR "Expected Aurora ${aurora_pin} from deps.lock at ${SPORTS_AURORA_SOURCE_DIR}.")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SPORTS_ROOT}/deps.lock")
+
+# This graph needs the renderer, but none of Aurora's disc, peripheral, or
+# test frontends. Use its Dolphin host VI: the pinned Revolution VI refers to
+# a removed window API, and the startup probe has its own guest Wii VI model.
+set(AURORA_ENABLE_GX ON)
+set(AURORA_TARGET_RVL OFF)
+set(AURORA_ENABLE_CARD OFF)
+set(AURORA_ENABLE_DVD OFF)
+set(AURORA_ENABLE_THP OFF)
+set(AURORA_ENABLE_RMLUI OFF)
+set(AURORA_ENABLE_EXAMPLES OFF)
+set(AURORA_ENABLE_TESTS OFF)
+set(AURORA_CACHE_USE_ZSTD OFF)
+set(AURORA_DAWN_PROVIDER package CACHE STRING "Aurora Dawn provider")
+set(AURORA_SDL3_PROVIDER vendor CACHE STRING "Aurora SDL3 provider")
+
+# Keep the locked checkout pristine. Compile against one overlay so all
+# translation units use the same frame buffer offsets and storage size.
+set(aurora_overlay "${CMAKE_CURRENT_BINARY_DIR}/aurora-source")
+file(COPY "${SPORTS_AURORA_SOURCE_DIR}/CMakeLists.txt"
+          "${SPORTS_AURORA_SOURCE_DIR}/cmake" "${SPORTS_AURORA_SOURCE_DIR}/extern"
+          "${SPORTS_AURORA_SOURCE_DIR}/include" "${SPORTS_AURORA_SOURCE_DIR}/lib"
+     DESTINATION "${aurora_overlay}"
+     PATTERN "recording.cpp" EXCLUDE PATTERN "resources.hpp" EXCLUDE)
+
+function(sports_patch_aurora_gfx file patch_name)
+    set(patch "${CMAKE_CURRENT_LIST_DIR}/${patch_name}")
+    set(original "${SPORTS_AURORA_SOURCE_DIR}/lib/gfx/${file}")
+    set(scratch "${CMAKE_CURRENT_BINARY_DIR}/patch-input")
+    file(MAKE_DIRECTORY "${scratch}")
+    file(COPY_FILE "${original}" "${scratch}/${file}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}" "${original}")
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR}"
+            "${GIT_EXECUTABLE}" apply --no-index --whitespace=nowarn "${patch}"
+        WORKING_DIRECTORY "${scratch}"
+        RESULT_VARIABLE patch_result)
+    file(SHA256 "${original}" original_sha)
+    file(SHA256 "${scratch}/${file}" patched_sha)
+    if (NOT patch_result EQUAL 0 OR patched_sha STREQUAL original_sha)
+        message(FATAL_ERROR "Could not apply ${patch_name} to pinned Aurora.")
+    endif()
+    file(COPY_FILE "${scratch}/${file}" "${aurora_overlay}/lib/gfx/${file}" ONLY_IF_DIFFERENT)
+endfunction()
+
+sports_patch_aurora_gfx(recording.cpp aurora-preserve-efb.patch)
+sports_patch_aurora_gfx(resources.hpp aurora-storage-budget.patch)
+
+# Prebuilt Dawn's imported target can depend on Threads::Threads. Define it
+# here so it remains visible from both the app and nested Aurora scopes.
+find_package(Threads REQUIRED)
+add_subdirectory("${aurora_overlay}" aurora EXCLUDE_FROM_ALL)
+
+# The pinned static archives call across core, GX and VI in both directions;
+# their declared link interfaces don't express those cycles or the renderer's
+# VI references. Rescan them as a unit without editing upstream.
+add_library(sports_aurora INTERFACE)
+target_link_libraries(sports_aurora INTERFACE "$<LINK_GROUP:RESCAN,aurora::gx,aurora::core,aurora::vi>")
+
+if (SPORTS_BUILD_AURORA_SMOKE)
+    find_package(X11 REQUIRED)
+    add_executable(aurora-smoke aurora_smoke.cpp)
+    target_compile_features(aurora-smoke PRIVATE cxx_std_20)
+    target_link_libraries(aurora-smoke PRIVATE sports_aurora X11::X11 PNG::PNG)
+endif()
+
+set(probe_objects ${SPORTS_STARTUP_PROBE_OBJECTS})
+if (SPORTS_STARTUP_PROBE_OBJECT_LIST)
+    if (NOT EXISTS "${SPORTS_STARTUP_PROBE_OBJECT_LIST}")
+        message(FATAL_ERROR "Startup-probe object manifest not found: ${SPORTS_STARTUP_PROBE_OBJECT_LIST}")
+    endif()
+    file(STRINGS "${SPORTS_STARTUP_PROBE_OBJECT_LIST}" manifest_objects)
+    if (NOT manifest_objects)
+        message(FATAL_ERROR "Startup-probe object manifest is empty: ${SPORTS_STARTUP_PROBE_OBJECT_LIST}")
+    endif()
+    list(APPEND probe_objects ${manifest_objects})
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SPORTS_STARTUP_PROBE_OBJECT_LIST}")
+endif()
+
+if (probe_objects)
+    foreach (object IN LISTS probe_objects)
+        if (NOT IS_ABSOLUTE "${object}" OR NOT EXISTS "${object}" OR NOT object MATCHES "\\.o$")
+            message(FATAL_ERROR "Expected an existing absolute startup-probe .o path: ${object}")
+        endif()
+    endforeach()
+    # Native probe links can contain thousands of generated objects.
+    set(CMAKE_NINJA_FORCE_RESPONSE_FILE ON)
+    add_executable(startup-probe ${probe_objects} ${SPORTS_STARTUP_PROBE_SOURCES})
+    set_target_properties(startup-probe PROPERTIES LINKER_LANGUAGE CXX)
+    target_compile_features(startup-probe PRIVATE cxx_std_20)
+    target_include_directories(startup-probe PRIVATE
+        "${SPORTS_ROOT}/runtime" "${SPORTS_ROOT}/third_party/wiicompiled/runtime/include")
+    target_link_libraries(startup-probe PRIVATE sports_aurora)
+    target_link_options(startup-probe PRIVATE "LINKER:--gc-sections,-z,noexecstack")
+endif()

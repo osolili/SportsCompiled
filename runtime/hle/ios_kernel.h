@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -36,6 +37,7 @@ public:
     static constexpr int32_t kResultMaxFd = -109;
 
     static constexpr uint32_t kDvdIntTc = 1u << 0;
+    static constexpr uint32_t kDvdIntDe = 1u << 1;
     static constexpr uint32_t kSysconfSize = 0x4000u;
     static constexpr uint32_t kSettingTxtSize = 256u;
 
@@ -61,9 +63,21 @@ public:
     IosKernel() { Reset(); }
 
     void SetGuestMemory(IosGuestMemory memory) noexcept { memory_ = memory; }
+    using DiscRead = bool (*)(uint64_t byte_offset, std::span<uint8_t> out, void* user_data);
+    void SetDiscReader(DiscRead read, void* user_data) noexcept {
+        disc_read_ = read;
+        disc_read_user_data_ = user_data;
+    }
+    // Configure before guest boot so SYSCONF and the HCI pairing state agree.
+    void EnableRemoteFixture();
+    void SetRemoteButtons(uint16_t buttons) { bt_hci_.SetRemoteButtons(buttons); }
+    void SetRemotePointer(uint16_t center_x, uint16_t center_y, bool visible) {
+        bt_hci_.SetRemotePointer(center_x, center_y, visible);
+    }
     void Reset();
 
     bool StmEventRegistered() const noexcept { return stm_event_registered_; }
+    uint64_t CompletedDiscReads() const noexcept { return completed_disc_reads_; }
 
     int32_t Open(uint32_t path_addr, uint32_t mode) noexcept;
     int32_t OpenPath(const std::string& path, uint32_t mode) noexcept;
@@ -73,14 +87,15 @@ public:
     int32_t Seek(int32_t fd, int32_t offset, int32_t whence) noexcept;
 
     RequestOutcome Ioctl(int32_t fd, uint32_t cmd, uint32_t in_addr, uint32_t in_len,
-                         uint32_t out_addr, uint32_t out_len) noexcept;
+                         uint32_t out_addr, uint32_t out_len, uint32_t callback = 0u,
+                         uint32_t callback_arg = 0u) noexcept;
     RequestOutcome Ioctlv(int32_t fd, uint32_t cmd, uint32_t in_count, uint32_t out_count,
                           uint32_t vectors_addr, uint32_t callback = 0u,
                           uint32_t callback_arg = 0u, bool async = false) noexcept;
 
     bool PopPendingCompletion(BtAsyncCompletion& out) noexcept;
 
-    static std::vector<uint8_t> BuildDefaultSysconf();
+    static std::vector<uint8_t> BuildDefaultSysconf(bool remote_fixture = false);
     static std::vector<uint8_t> BuildDefaultSettingTxt();
 
 private:
@@ -114,17 +129,22 @@ private:
                                   uint32_t vectors_addr) noexcept;
     RequestOutcome HandleFileIoctl(const FdSlot& slot, uint32_t cmd, uint32_t out_addr,
                                    uint32_t out_len) noexcept;
-    RequestOutcome HandleDiIoctl(uint32_t cmd, uint32_t out_addr, uint32_t out_len) noexcept;
+    RequestOutcome HandleDiIoctl(uint32_t cmd, uint32_t in_addr, uint32_t in_len,
+                                 uint32_t out_addr, uint32_t out_len) noexcept;
     RequestOutcome HandleNetKdRequest(uint32_t cmd, uint32_t out_addr, uint32_t out_len) noexcept;
     RequestOutcome HandleNetKdTime(uint32_t cmd, uint32_t out_addr, uint32_t out_len) noexcept;
     RequestOutcome HandleEsIoctlv(uint32_t cmd, uint32_t in_count, uint32_t out_count,
                                   uint32_t vectors_addr) noexcept;
 
     IosGuestMemory memory_{};
+    DiscRead disc_read_ = nullptr;
+    void* disc_read_user_data_ = nullptr;
+    uint64_t completed_disc_reads_ = 0;
     std::array<FdSlot, kMaxFds> fds_{};
     std::vector<uint8_t> sysconf_;
     std::vector<uint8_t> setting_txt_;
     bool stm_event_registered_ = false;
+    bool remote_fixture_ = false;
     BtHciDevice bt_hci_{};
     std::deque<BtAsyncCompletion> pending_completions_{};
 };

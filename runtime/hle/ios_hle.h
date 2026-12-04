@@ -30,7 +30,7 @@ public:
 
     static void Bind(IosHle* instance) noexcept { instance_ = instance; }
     static void (*LookupHandler(uint32_t address) noexcept)(CpuContext*);
-    static void PumpBoundCallbacks(CpuContext* ctx);
+    static bool PumpBoundCallbacks(CpuContext* ctx);
 
 private:
     static bool ReadGuestBytes(uint32_t address, uint8_t* dst, size_t length, void*) noexcept;

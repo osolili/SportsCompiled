@@ -1,8 +1,10 @@
 #include "hle/ios_kernel.h"
 
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -188,6 +190,52 @@ void TestEsAndDiDevices() {
     assert(di_res.callback_result == static_cast<int32_t>(IosKernel::kDvdIntTc));
     assert(mem.ReadBe16(0x80330100u) == 0x0002u);
     assert(mem.ReadBe32(0x80330104u) == 0x20060526u);
+
+    constexpr uint32_t cmd = 0x80330000u;
+    constexpr uint32_t dst = 0x80330100u;
+    mem.WriteBe32(cmd + 4, 32u);
+    mem.WriteBe32(cmd + 8, 0x40000002u);
+    const auto read = [&] { return ios.Ioctl(di_fd, 0x71u, cmd, 32u, dst, 32u); };
+    auto outcome = read();
+    assert(outcome.ios_return == IosKernel::kResultOk && outcome.invoke_callback);
+    assert(outcome.callback_result == static_cast<int32_t>(IosKernel::kDvdIntDe));
+    assert(ios.CompletedDiscReads() == 0);
+    bool read_called = false;
+    ios.SetDiscReader([](uint64_t offset, std::span<uint8_t> out, void* user) {
+        assert(offset == 0x100000008ULL && out.size() == 32);
+        *static_cast<bool*>(user) = true;
+        out[0] = 0xAB;
+        out[31] = 0xCD;
+        return true;
+    }, &read_called);
+    outcome = read();
+    assert(read_called && outcome.ios_return == IosKernel::kResultOk && outcome.invoke_callback);
+    assert(outcome.callback_result == static_cast<int32_t>(IosKernel::kDvdIntTc));
+    assert(mem.At(dst) == 0xAB && mem.At(dst + 31) == 0xCD);
+
+    constexpr uint32_t callback = 0x80123456u;
+    constexpr uint32_t callback_arg = 0x80330200u;
+    outcome = ios.Ioctl(di_fd, 0x71u, cmd, 32u, dst, 32u, callback, callback_arg);
+    assert(outcome.ios_return == IosKernel::kResultOk && !outcome.invoke_callback);
+    sportscompiled::hle::BtAsyncCompletion completion{};
+    assert(ios.PopPendingCompletion(completion));
+    assert(completion.callback == callback && completion.callback_arg == callback_arg);
+    assert(completion.result == static_cast<int32_t>(IosKernel::kDvdIntTc));
+    assert(!ios.PopPendingCompletion(completion));
+
+    read_called = false;
+    assert(ios.Ioctl(di_fd, 0x71u, cmd, 8u, dst, 32u).ios_return == IosKernel::kResultInvalidInternal);
+    assert(ios.Ioctl(di_fd, 0x71u, cmd, 32u, dst, 16u).ios_return == IosKernel::kResultInvalidInternal);
+    assert(ios.Ioctl(di_fd, 0x71u, cmd, 32u, dst + 1, 32u).ios_return == IosKernel::kResultInvalidInternal);
+    assert(!read_called);
+
+    ios.SetDiscReader([](uint64_t, std::span<uint8_t> out, void*) {
+        out[0] = 0; // A failed host read must never leak a partial write to the guest.
+        return false;
+    }, nullptr);
+    assert(read().callback_result == static_cast<int32_t>(IosKernel::kDvdIntDe));
+    assert(mem.At(dst) == 0xAB);
+    assert(ios.CompletedDiscReads() == 2);
 }
 
 void TestBluetoothOh1HciDevice() {
@@ -255,12 +303,245 @@ void TestBluetoothOh1HciDevice() {
     assert(completion.result == IosKernel::kResultInvalidInternal);
 }
 
+using sportscompiled::hle::BtAsyncCompletion;
+using sportscompiled::hle::BtGuestMemory;
+using sportscompiled::hle::BtHciDevice;
+using sportscompiled::hle::BtTransferOutcome;
+
+struct BtTransfers {
+    static constexpr uint32_t kData = 0x80430000u;
+    static constexpr uint32_t kUnmapped = 0x80440000u;
+    static constexpr uint32_t kCallback = 0x80112233u;
+    static constexpr int32_t kInvalid = IosKernel::kResultInvalidInternal;
+
+    MockMemory mem;
+    BtHciDevice device;
+    std::vector<BtAsyncCompletion> completions;
+    BtGuestMemory hooks{
+        &mem,
+        [](uint32_t addr, uint8_t* dst, size_t len, void* user) {
+            return addr != kUnmapped && MockMemory::ReadHook(addr, dst, len, user);
+        },
+        [](uint32_t addr, const uint8_t* src, size_t len, void* user) {
+            return addr != kUnmapped && MockMemory::WriteHook(addr, src, len, user);
+        },
+    };
+
+    BtTransfers() { device.Open(); }
+
+    BtTransferOutcome Submit(uint8_t endpoint, uint16_t length, uint32_t data = kData,
+                             uint32_t arg = 1u, bool async = true, uint32_t capacity = 64u) {
+        constexpr uint32_t kEndpoint = 0x80410000u;
+        constexpr uint32_t kLength = 0x80410020u;
+        constexpr uint32_t kVectors = 0x80420000u;
+        mem.bytes[kEndpoint] = endpoint;
+        mem.bytes[kLength] = static_cast<uint8_t>(length >> 8u);
+        mem.bytes[kLength + 1u] = static_cast<uint8_t>(length);
+        mem.WriteBe32(kVectors + 0u, kEndpoint);
+        mem.WriteBe32(kVectors + 4u, 1u);
+        mem.WriteBe32(kVectors + 8u, kLength);
+        mem.WriteBe32(kVectors + 12u, 2u);
+        mem.WriteBe32(kVectors + 16u, data);
+        mem.WriteBe32(kVectors + 20u, capacity);
+        const auto cmd = endpoint == BtHciDevice::kEpEvents ? BtHciDevice::kUsbIntrMsg
+                                                          : BtHciDevice::kUsbBlkMsg;
+        return device.Ioctlv(cmd, 2u, 1u, kVectors, kCallback, arg, async, hooks, completions);
+    }
+
+    void ExpectReady(uint32_t arg, int32_t result) {
+        BtAsyncCompletion completion{};
+        assert(device.PopReadyCompletion(completion, hooks));
+        assert(completion.callback == kCallback && completion.callback_arg == arg);
+        assert(completion.result == result);
+    }
+
+    void ExpectPending() {
+        BtAsyncCompletion completion{};
+        assert(!device.PopReadyCompletion(completion, hooks));
+    }
+};
+
+constexpr std::array<uint8_t, 6> kAclRequest{0x2Au, 0x20u, 0x02u, 0x00u, 0x12u, 0x34u};
+constexpr std::array<uint8_t, 6> kAclReply{0x2Au, 0x10u, 0x02u, 0x00u, 0xABu, 0xCDu};
+constexpr std::array<uint8_t, 3> kSyntheticEvent{0xFFu, 0x01u, 0x7Fu};
+
+void TestBluetoothAclTransport() {
+    using Test = BtTransfers;
+    Test bt;
+    constexpr uint32_t kReplyBuffer = Test::kData + 0x100u;
+    constexpr uint32_t kEventBuffer = Test::kData + 0x200u;
+    bt.mem.bytes[kReplyBuffer + kAclReply.size()] = 0xEEu;
+    auto req = bt.Submit(BtHciDevice::kEpAclIn, 64u, kReplyBuffer, 1u);
+    assert(req.ios_return == 0 && !req.invoke_callback);
+    bt.ExpectPending();
+
+    assert(MockMemory::WriteHook(Test::kData, kAclRequest.data(), kAclRequest.size(), &bt.mem));
+    req = bt.Submit(BtHciDevice::kEpAclOut, kAclRequest.size(), Test::kData, 0u, false);
+    assert(req.ios_return == 0 && req.invoke_callback && req.callback_result == 6);
+    bt.ExpectPending(); // No handler: a valid OUT does not synthesize an IN packet or event.
+
+    unsigned calls = 0;
+    bt.device.SetAclOutHandler([](BtHciDevice& device, std::span<const uint8_t> bytes,
+                                 void* user) noexcept {
+        assert(bytes.size() == kAclRequest.size());
+        for (size_t i = 0; i < bytes.size(); ++i) {
+            assert(bytes[i] == kAclRequest[i]);
+        }
+        ++*static_cast<unsigned*>(user);
+        assert(device.QueueAclIn(kAclReply));
+        assert(device.QueueHciEvent(kSyntheticEvent));
+    }, &calls);
+
+    assert(bt.Submit(BtHciDevice::kEpAclOut, 3u).ios_return == Test::kInvalid);
+    assert(bt.Submit(BtHciDevice::kEpAclOut, 5u).ios_return == Test::kInvalid);
+    assert(bt.Submit(BtHciDevice::kEpAclOut, 7u).ios_return == Test::kInvalid);
+    assert(bt.Submit(BtHciDevice::kEpAclOut, 344u, Test::kData, 0u, true, 344u).ios_return ==
+           Test::kInvalid);
+    assert(bt.Submit(BtHciDevice::kEpAclOut, 6u, Test::kData, 0u, true, 5u).ios_return ==
+           Test::kInvalid);
+    assert(bt.Submit(BtHciDevice::kEpAclOut, 6u, Test::kUnmapped).ios_return == Test::kInvalid);
+    assert(bt.Submit(BtHciDevice::kEpAclOut, 6u, 0xFFFFFFFCu).ios_return == Test::kInvalid);
+    assert(calls == 0u && bt.completions.empty());
+
+    req = bt.Submit(BtHciDevice::kEpAclOut, kAclRequest.size(), Test::kData, 2u);
+    assert(req.ios_return == 0 && !req.invoke_callback && calls == 1u);
+    assert(bt.completions.size() == 1u && bt.completions[0].callback == Test::kCallback &&
+           bt.completions[0].callback_arg == 2u && bt.completions[0].result == 6);
+    bt.ExpectPending(); // The event cannot be overtaken by ACL before its read has been posted.
+    assert(bt.mem.At(kReplyBuffer) == 0u);
+
+    req = bt.Submit(BtHciDevice::kEpEvents, 2u, kEventBuffer, 3u);
+    assert(req.ios_return == 0 && !req.invoke_callback);
+    bt.ExpectReady(3u, Test::kInvalid);
+    bt.ExpectPending(); // A too-small event buffer does not release the ACL barrier.
+    assert(bt.mem.At(kEventBuffer) == 0u);
+
+    req = bt.Submit(BtHciDevice::kEpEvents, 64u, kEventBuffer, 4u);
+    assert(req.ios_return == 0 && !req.invoke_callback);
+    bt.ExpectReady(4u, kSyntheticEvent.size());
+    bt.ExpectReady(1u, kAclReply.size());
+    for (size_t i = 0; i < kAclReply.size(); ++i) {
+        assert(bt.mem.At(kReplyBuffer + i) == kAclReply[i]);
+    }
+    for (size_t i = 0; i < kSyntheticEvent.size(); ++i) {
+        assert(bt.mem.At(kEventBuffer + i) == kSyntheticEvent[i]);
+    }
+    assert(bt.mem.At(kReplyBuffer + kAclReply.size()) == 0xEEu);
+    bt.ExpectPending();
+    bt.device.SetAclOutHandler(nullptr);
+}
+
+void TestBluetoothAclInBoundsAndCancellation() {
+    using Test = BtTransfers;
+    Test bt;
+    constexpr uint8_t kAclIn = BtHciDevice::kEpAclIn;
+    std::array<uint8_t, 6> reply = kAclReply;
+    assert(!bt.device.QueueAclIn(std::span(reply).first(5u)));
+    assert(!bt.device.QueueHciEvent(std::span(kSyntheticEvent).first(2u)));
+    // Queue copies are bounded; rejected reads leave the first packet intact.
+    for (uint8_t i = 0; i < 10u; ++i) {
+        reply.back() = i;
+        assert(bt.device.QueueAclIn(reply));
+    }
+    assert(!bt.device.QueueAclIn(kAclReply));
+
+    assert(bt.Submit(kAclIn, 3u).ios_return == Test::kInvalid);
+    assert(bt.Submit(kAclIn, 6u, 0u).ios_return == Test::kInvalid);
+    assert(bt.Submit(kAclIn, 6u, Test::kData, 1u, true, 5u).ios_return == Test::kInvalid);
+    assert(!bt.Submit(kAclIn, 5u, Test::kData, 2u).invoke_callback);
+    bt.ExpectReady(2u, Test::kInvalid);
+    assert(bt.mem.At(Test::kData) == 0u);
+    assert(!bt.Submit(kAclIn, 64u, Test::kUnmapped, 3u).invoke_callback);
+    bt.ExpectReady(3u, Test::kInvalid);
+    assert(!bt.device.QueueAclIn(kAclReply)); // The failed reads did not free a queue slot.
+
+    for (uint8_t i = 0; i < 10u; ++i) {
+        assert(!bt.Submit(kAclIn, 64u).invoke_callback);
+        bt.ExpectReady(1u, kAclReply.size());
+        assert(bt.mem.At(Test::kData + 5u) == i);
+    }
+    bt.ExpectPending();
+
+    assert(!bt.Submit(kAclIn, 64u, Test::kData, 4u).invoke_callback);
+    assert(!bt.Submit(kAclIn, 64u, Test::kData, 5u).invoke_callback);
+    assert(bt.completions.size() == 1u && bt.completions[0].callback == Test::kCallback &&
+           bt.completions[0].callback_arg == 4u && bt.completions[0].result == Test::kInvalid);
+    assert(bt.device.QueueAclIn(kAclReply));
+    bt.device.Close(bt.completions);
+    assert(bt.completions.size() == 2u && bt.completions[1].callback == Test::kCallback &&
+           bt.completions[1].callback_arg == 5u && bt.completions[1].result == Test::kInvalid);
+    assert(!bt.device.QueueAclIn(kAclReply));
+    bt.device.Open();
+    assert(!bt.Submit(kAclIn, 64u).invoke_callback);
+    bt.ExpectPending();
+
+    // At the advertised size limit the ACL length uses both little-endian bytes.
+    std::array<uint8_t, 4u + 339u> max_packet{0x2Au, 0x20u, 0x53u, 0x01u};
+    max_packet.back() = 0xEFu;
+    assert(bt.device.QueueAclIn(max_packet));
+    bt.ExpectReady(1u, Test::kInvalid);
+    assert(!bt.Submit(kAclIn, 1024u, Test::kData, 6u, true, 1024u).invoke_callback);
+    bt.ExpectReady(6u, max_packet.size());
+    assert(bt.mem.At(Test::kData + max_packet.size() - 1u) == 0xEFu);
+}
+
+void TestVirtualNandUsage() {
+    MockMemory mem;
+    IosKernel ios;
+    ios.SetGuestMemory(mem.Interface());
+    const int32_t fd = ios.OpenPath("/dev/fs", 0);
+    assert(fd >= 0);
+    constexpr uint32_t vectors = 0x80500000u;
+    constexpr uint32_t path = 0x80500100u;
+    constexpr uint32_t blocks = 0x80500200u;
+    constexpr uint32_t files = blocks + 4;
+    mem.WriteBe32(vectors, path);
+    mem.WriteBe32(vectors + 4, 64);
+    mem.WriteBe32(vectors + 8, blocks);
+    mem.WriteBe32(vectors + 12, 4);
+    mem.WriteBe32(vectors + 16, files);
+    mem.WriteBe32(vectors + 20, 4);
+    auto query = [&](const char* directory) {
+        mem.WriteString(path, directory);
+        return ios.Ioctlv(fd, 12, 1, 2, vectors).ios_return;
+    };
+    assert(query("/title/00010000/52535045/data") == IosKernel::kResultOk);
+    assert(mem.ReadBe32(blocks) == 0 && mem.ReadBe32(files) == 0);
+    assert(query("/shared2") == IosKernel::kResultOk);
+    assert(mem.ReadBe32(blocks) == 1 && mem.ReadBe32(files) == 1);
+    assert(query("/shared2/unknown") == IosKernel::kResultNoExists);
+    assert(query("/shared2/sys/SYSCONF") == IosKernel::kResultNoExists);
+    mem.WriteBe32(vectors + 20, 3);
+    assert(query("/") == IosKernel::kResultInvalid);
+}
+
+void TestRemoteFixtureSysconf() {
+    const auto normal = IosKernel::BuildDefaultSysconf();
+    const auto paired = IosKernel::BuildDefaultSysconf(true);
+    const auto read_be16 = [](const auto& buf, size_t offset) {
+        return (uint32_t{buf[offset]} << 8) | buf[offset + 1];
+    };
+    const auto default_count = read_be16(normal, 4);
+    assert(read_be16(paired, 4) == default_count + 1);
+    const size_t entry = read_be16(paired, 6 + default_count * 2);
+    assert(paired[entry] == 0x26u); // Big array; seven-character name.
+    assert(std::memcmp(paired.data() + entry + 1, "BT.DINF", 7) == 0);
+    const auto info = sportscompiled::hle::BtHciDevice::RemoteDeviceInfo();
+    assert(read_be16(paired, entry + 8) + 1 == info.size());
+    assert(std::memcmp(paired.data() + entry + 10, info.data(), info.size()) == 0);
+    assert(read_be16(paired, 8 + default_count * 2) == entry + 10 + info.size());
+}
+
 } // namespace
 
 int main() {
     TestStmEventHoldAndDevices();
     TestVirtualSysconfSettingTxtAndPlayRecord();
+    TestVirtualNandUsage();
+    TestRemoteFixtureSysconf();
     TestEsAndDiDevices();
     TestBluetoothOh1HciDevice();
+    TestBluetoothAclTransport();
+    TestBluetoothAclInBoundsAndCancellation();
     return 0;
 }

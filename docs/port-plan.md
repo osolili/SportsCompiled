@@ -102,15 +102,18 @@ use no game data. If running WiiCompiled's upstream suite,
 use a checkout whose absolute path does not contain `third_party`: one
 Mario Kart Wii test excludes every source file below a directory of that name.
 
-## What still needs to be built
+## Native title and player-selection checkpoint
 
-1. Advance the [native startup probe](startup-probe.md) past interrupt
-   initialization. Identify which libraries and ABI helpers are
-   game-independent before bringing in more WiiCompiled runtime code.
-2. Audit runtime hooks for this revision. Start with memory, startup/OS,
-   timing, and file access, followed by graphics, audio, saves, and input.
-   The first native milestone is reaching the title screen reliably.
-3. Validate gameplay with the core runtime. Add LAN phone input via DSU /
-   Cemuhook only after the Wii Remote behavior works in the port. DSU packet
-   compatibility alone does not reproduce Wii Remote pointing, motion, or
-   extension behavior; validate those features on hardware and a phone app.
+The [native startup probe](startup-probe.md) displays the retail title
+through GX display copy and the guest VI handoff. It captures the actual
+title track from guest AX/AI DMA, plays it through the default SDL device
+when requested, and reaches the retail sports menu using scripted buttons
+through WPAD/KPAD. Desktop D-pad and mouse controls use the same path.
+They were used to reach retail Tennis player selection, which also has
+a scripted headless and rendered checkpoint. The playback check verifies
+the SDL stream at the title, not during gameplay.
+
+Next, finish one-player Tennis setup, add swing input, and verify a match.
+Add LAN phone input via DSU / Cemuhook
+after core gameplay works. DSU packet compatibility alone does not verify
+Wii Remote pointing, motion, or extension behavior.

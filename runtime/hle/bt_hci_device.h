@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <span>
 #include <vector>
 
 namespace sportscompiled::hle {
@@ -39,11 +40,41 @@ public:
     static constexpr uint8_t kEpAclIn = 0x82u;
     static constexpr uint8_t kEpAclOut = 0x02u;
 
+    // Called on the IOS pump thread for a complete HCI ACL packet (4-byte header, no H4
+    // type byte). The packet view is valid only during the call. The handler may enqueue
+    // replies, but must not reenter transfer or device lifecycle methods.
+    using AclOutHandler = void (*)(BtHciDevice& device, std::span<const uint8_t> packet,
+                                   void* user_data) noexcept;
+
     BtHciDevice() { Reset(); }
 
     void Reset();
     void Open();
     void Close(std::vector<BtAsyncCompletion>& completions);
+
+    // Opt-in deterministic, pre-registered RVL-CNT-01. Configure before Open,
+    // on the IOS pump thread. No physical device or network is consulted.
+    void EnableRemoteFixture(bool enabled = true) noexcept;
+    // WPAD core-button mask (A+B = 0x0C00). Request one input sample; if the
+    // queue is full, the latest requested sample is retried by the IOS pump.
+    void SetRemoteButtons(uint16_t buttons);
+    // Raw 1024x768 IR sensor center (neutral: 512,384), with no axis conversion.
+    // Off-sensor centers are hidden; edge centers are clamped to keep both dots valid.
+    // Like buttons, request a sample on the IOS pump thread, but only in mode 0x33.
+    void SetRemotePointer(uint16_t center_x, uint16_t center_y, bool visible);
+    static std::array<uint8_t, 0x461> RemoteDeviceInfo() noexcept; // Raw BT.DINF value
+
+    // The caller owns user_data and must detach the handler before it expires. The
+    // binding survives resets and takes priority over the built-in ACL fixture.
+    void SetAclOutHandler(AclOutHandler handler, void* user_data = nullptr) noexcept {
+        acl_out_handler_ = handler;
+        acl_out_user_data_ = user_data;
+    }
+
+    // Same thread as Ioctlv/PopReadyCompletion. Copy a complete unprefixed HCI packet
+    // into the pending IN queue; return false for a closed device, bad length, or full queue.
+    bool QueueAclIn(std::span<const uint8_t> packet);
+    bool QueueHciEvent(std::span<const uint8_t> packet);
 
     bool IsOpen() const noexcept { return open_; }
     size_t QueuedEventCount() const noexcept { return events_.size(); }
@@ -70,6 +101,64 @@ private:
     void QueueCommandComplete(uint16_t opcode, const std::vector<uint8_t>& payload);
     void ResetControllerState();
 
+    struct RemoteChannel {
+        uint16_t psm = 0;
+        uint16_t cid = 0;
+        uint16_t guest_cid = 0;
+        uint8_t connect_id = 0;
+        uint8_t config_id = 0;
+        bool configured_here = false;
+        bool configured_by_guest = false;
+
+        bool Ready() const noexcept { return configured_here && configured_by_guest; }
+    };
+
+    struct RemotePointer {
+        uint16_t x = 0;
+        uint16_t y = 0;
+        bool visible = false;
+    };
+
+    struct RemoteState {
+        std::array<RemoteChannel, 2> channels{{{0x11u, 0x40u}, {0x13u, 0x41u}}};
+        std::array<uint8_t, 0x1700> eeprom{};
+        std::array<uint8_t, 16> key{};
+        std::vector<uint8_t> l2cap_frame;
+        RemotePointer pointer{};
+        uint16_t read_address = 0;
+        uint16_t read_remaining = 0;
+        uint16_t buttons = 0;
+        uint16_t completed_packets = 0;
+        uint8_t next_signal = 0;
+        uint8_t report_mode = 0x30u;
+        uint8_t status_flags = 0;
+        uint8_t role = 0;
+        bool has_key = false;
+        bool keys_read = false;
+        bool requested = false;
+        bool page_attempted = false;
+        bool connected = false;
+        bool remote_initiated = false;
+        bool auth_pending = false;
+        bool pin_pending = false;
+        bool report_requested = false;
+    };
+
+    bool HandleRemoteHci(uint16_t opcode, std::span<const uint8_t> params);
+    void ResetRemoteLink();
+    void PumpRemote();
+    void ReceiveRemoteAcl(std::span<const uint8_t> packet);
+    void ReceiveRemoteSignal(std::span<const uint8_t> frame);
+    void ReceiveRemoteReport(RemoteChannel& channel, std::span<const uint8_t> payload);
+    void RemoteConnectionComplete(uint8_t status, std::span<const uint8_t> address);
+    void RemoteDisconnect(uint8_t reason);
+    uint8_t NextRemoteSignal() noexcept;
+    bool SendRemoteData(uint16_t cid, std::span<const uint8_t> payload);
+    bool SendRemoteSignal(uint8_t code, uint8_t id, std::span<const uint8_t> payload);
+    bool SendRemoteReport(uint8_t id, std::span<const uint8_t> payload);
+    void QueueRemoteEvent(uint8_t code, std::span<const uint8_t> payload);
+    void QueueCommandStatus(uint16_t opcode, uint8_t status);
+
     static bool DeliverHeldRead(HeldRead& read, std::deque<std::vector<uint8_t>>& queue,
                                 BtAsyncCompletion& out, const BtGuestMemory& mem) noexcept;
 
@@ -78,11 +167,15 @@ private:
     HeldRead acl_read_{};
     std::deque<std::vector<uint8_t>> events_;
     std::deque<std::vector<uint8_t>> acl_in_;
+    AclOutHandler acl_out_handler_ = nullptr;
+    void* acl_out_user_data_ = nullptr;
     std::array<uint8_t, 248> local_name_{};
     std::array<uint8_t, 3> class_of_device_{0x00u, 0x1Fu, 0x00u};
     uint8_t scan_enable_ = 0u;
     uint8_t inquiry_mode_ = 0u;
     uint16_t page_timeout_ = 0x2000u;
+    bool remote_enabled_ = false;
+    RemoteState remote_{};
 };
 
 } // namespace sportscompiled::hle

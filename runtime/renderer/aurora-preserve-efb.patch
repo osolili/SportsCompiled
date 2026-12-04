@@ -1,0 +1,34 @@
+diff --git a/recording.cpp b/recording.cpp
+--- a/recording.cpp
++++ b/recording.cpp
+@@ -55,6 +55,8 @@ struct FrameRecorder {
+   Viewport cachedViewport;
+   ClipRect cachedScissor;
+   RenderTargetLayout cachedLayout;
++  wgpu::TextureView previousEfbColor;
++  wgpu::TextureView previousEfbDepth;
+   bool suppressRenderWorker = false;
+   bool normalRequested = false;
+ #ifdef AURORA_GFX_DEBUG_GROUPS
+@@ -592,6 +594,13 @@ void begin_recording(FramePacket& packet, size_t frameSlot) {
+   auto& pass = current_render_passes()[0];
+   pass.label = pass_label("EFB");
+   set_efb_targets(pass);
++  // Host presentation does not clear a Wii EFB. Guest copies and draws
++  // control the clear; initialize only newly allocated attachments.
++  auto& color = pass.colorAttachments[SceneColorAttachmentIndex];
++  color.clear = color.view.Get() != g_recorder.previousEfbColor.Get();
++  pass.clearDepth = pass.depthStencilView.Get() != g_recorder.previousEfbDepth.Get();
++  g_recorder.previousEfbColor = color.view;
++  g_recorder.previousEfbDepth = pass.depthStencilView;
+   pass.colorAttachments[SceneColorAttachmentIndex].clearValue = gx::g_gxState.clearColor;
+   pass.clearDepthValue = gx::clear_depth_value();
+   g_recorder.currentRenderPass = 0;
+@@ -642,5 +651,7 @@ void shutdown_recording() {
+   g_offscreenCache.clear();
+   g_recorder.offscreenColor = {};
+   g_recorder.offscreenDepth = {};
++  g_recorder.previousEfbColor = {};
++  g_recorder.previousEfbDepth = {};
+   g_recorder.suspendedEfbPass.reset();
+   g_recorder.inOffscreen = false;

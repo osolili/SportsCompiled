@@ -16,6 +16,8 @@ public:
     static constexpr uint32_t kEndAddress = 0xCC002100u;
     static constexpr std::size_t kRegCount = 64u;
 
+    static constexpr uint16_t kVerticalTimingOffset = 0x00u;
+    static constexpr uint16_t kActiveVideoLinesMask = 0x3FF0u;
     static constexpr uint16_t kDcrOffset = 0x02u;
     static constexpr uint16_t kDpvOffset = 0x2Cu;
     static constexpr uint16_t kDphOffset = 0x2Eu;

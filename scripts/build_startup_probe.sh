@@ -3,10 +3,17 @@ set -euo pipefail
 umask 077
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
-if (( $# > 1 )) || [[ ${1:-} != "" && $1 != --check ]]; then
-    printf 'Usage: %s [--check]\n' "$0" >&2
-    exit 2
-fi
+check=false
+aurora_build=
+while (( $# )); do
+    case $1 in
+        --check) check=true; shift ;;
+        --aurora-build)
+            aurora_build=${2:?--aurora-build requires a configured runtime/renderer CMake directory}
+            shift 2 ;;
+        *) printf 'Usage: %s [--check] [--aurora-build PATH]\n' "$0" >&2; exit 2 ;;
+    esac
+done
 
 if [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
     printf '%s\n' 'The startup probe currently targets Linux x86-64.' >&2
@@ -41,10 +48,10 @@ fi
 
 sources=("$probe/probe.cpp" "runtime/hw/processor_interface.cpp"
          "runtime/hw/interrupt_controllers.cpp" "runtime/hw/audio_interface.cpp"
-         "runtime/hw/dsp_controller.cpp" "runtime/hw/mi_controller.cpp"
+         "runtime/hw/ax_mixer.cpp" "runtime/hw/dsp_controller.cpp" "runtime/hw/mi_controller.cpp"
          "runtime/hw/exi_controller.cpp" "runtime/hw/si_controller.cpp" "runtime/hw/video_interface.cpp"
          "runtime/hw/gx_interface.cpp" "runtime/hw/wii_boot_state.cpp"
-         "runtime/hle/bt_hci_device.cpp" "runtime/hle/exi_hle.cpp"
+         "runtime/hle/bt_hci_device.cpp" "runtime/hle/exi_hle.cpp" "runtime/hle/extracted_disc.cpp"
          "runtime/hle/ios_kernel.cpp" "runtime/hle/ios_hle.cpp"
          "runtime/hle/os_alarm_hle.cpp" "runtime/hle/os_thread_hle.cpp"
          "runtime/hle/vi_hle.cpp"
@@ -64,6 +71,14 @@ done < "$probe/guest_functions.inc"
 
 mkdir -p "$output/tmp" "$output/obj/runtime" "$output/obj/generated"
 export TMPDIR="$PWD/$output/tmp"
+if [[ -n $aurora_build ]]; then
+    if [[ ! -f $aurora_build/CMakeCache.txt ]]; then
+        printf '%s\n' 'Configure runtime/renderer with CMake before passing --aurora-build.' >&2
+        exit 2
+    fi
+    mkdir -p "$output/aurora-cache"
+    export SPORTS_AURORA_CACHE_DIR="$PWD/$output/aurora-cache"
+fi
 
 flags_stamp="$output/obj/flags.stamp"
 printf '%s\n' "$cxx" "${flags[@]}" > "$flags_stamp.tmp"
@@ -77,7 +92,7 @@ fi
 objects=()
 compile_jobs=()
 for src in "${sources[@]}"; do
-    base=$(basename -- "$src")
+    base=${src##*/}
     if [[ $src == "$generated/functions/"* ]]; then
         obj="$output/obj/generated/${base}.o"
         objects+=("$obj")
@@ -108,6 +123,10 @@ if (( ${#compile_jobs[@]} > 0 )); then
             done
             "$cxx" -x c -std=c11 "${c_flags[@]}" -c "$src" -o "$obj"
         else
+            if [[ -n ${SPORTS_AURORA_CACHE_DIR:-} && $src == runtime/startup_probe/probe.cpp ]]; then
+                flags+=(-DSPORTS_ENABLE_AURORA "-DSPORTS_AURORA_CACHE_DIR=\"$SPORTS_AURORA_CACHE_DIR\"")
+                obj=${obj%.o}.aurora.o
+            fi
             "$cxx" "${flags[@]}" -c "$src" -o "$obj"
         fi
     ' _ "$cxx" "${flags[@]}"
@@ -117,18 +136,35 @@ link_flags=(-Wl,--gc-sections,-z,noexecstack)
 if [[ -n ${GCC_INSTALL_DIR:-} ]]; then
     link_flags+=("--gcc-install-dir=$GCC_INSTALL_DIR")
 fi
-"$cxx" "${link_flags[@]}" "${objects[@]}" -o "$output/startup-probe"
-printf 'Built %s/startup-probe\n' "$output"
+if [[ -n $aurora_build ]]; then
+    object_list="$PWD/$output/obj/aurora-objects.txt"
+    for obj in "${objects[@]}"; do
+        if [[ $obj == */runtime_startup_probe_probe.cpp.o ]]; then
+            obj=${obj%.o}.aurora.o
+        fi
+        printf '%s/%s\n' "$PWD" "$obj"
+    done > "$object_list"
+    cmake -S runtime/renderer -B "$aurora_build" \
+        "-DSPORTS_STARTUP_PROBE_OBJECT_LIST=$object_list" \
+        "-DSPORTS_STARTUP_PROBE_SOURCES=$PWD/$probe/aurora_bridge.cpp;$PWD/$probe/host_audio.cpp"
+    cmake --build "$aurora_build" --target startup-probe
+    executable="$aurora_build/startup-probe"
+else
+    executable="$output/startup-probe"
+    "$cxx" "${link_flags[@]}" "${objects[@]}" -o "$executable"
+fi
+printf 'Built %s\n' "$executable"
 
-if [[ ${1:-} == --check ]]; then
+if $check; then
     trace="$output/check.log"
     status=0
-    timeout 15s "$output/startup-probe" > "$trace" 2>&1 || status=$?
+    timeout 15s "$executable" > "$trace" 2>&1 || status=$?
     if [[ $status != 20 ]] ||
         ! grep -Fxq '[probe] entering translated Wii Sports startup at 0x80006124' "$trace" ||
-        ! grep -Fxq '[probe] translated target not linked into probe at 0x801838f8 (guest function 0x80183ee4)' "$trace"; then
+        ! grep -Fxq '[probe] entering translated mainLoop at 0x801838f8' "$trace" ||
+        ! grep -Fxq '[probe] mainLoop requires a local disc; pass --disc-dir PATH' "$trace"; then
         printf 'Startup did not reach the expected checkpoint (exit %s); see %s.\n' "$status" "$trace" >&2
         exit 1
     fi
-    printf '%s\n' 'Startup checkpoint verified: main (0x80183ee4) completed framework init and reached mainLoop (0x801838f8).'
+    printf '%s\n' 'Startup checkpoint verified: mainLoop (0x801838f8) reached the disc handoff.'
 fi
