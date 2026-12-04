@@ -62,6 +62,9 @@ public:
     // Off-sensor centers are hidden; edge centers are clamped to keep both dots valid.
     // Like buttons, request a sample on the IOS pump thread, but only in mode 0x33.
     void SetRemotePointer(uint16_t center_x, uint16_t center_y, bool visible);
+    // Raw 8-bit accelerometer samples (0x80 = 0G, 0x9A = +1G). Requests a sample on
+    // the IOS pump thread in accelerometer report modes (0x31 or 0x33).
+    void SetRemoteAccel(uint8_t x, uint8_t y, uint8_t z);
     static std::array<uint8_t, 0x461> RemoteDeviceInfo() noexcept; // Raw BT.DINF value
 
     // The caller owns user_data and must detach the handler before it expires. The
@@ -125,6 +128,7 @@ private:
         std::array<uint8_t, 16> key{};
         std::vector<uint8_t> l2cap_frame;
         RemotePointer pointer{};
+        std::array<uint8_t, 3> accel{0x80u, 0x80u, 0x9Au};
         uint16_t read_address = 0;
         uint16_t read_remaining = 0;
         uint16_t buttons = 0;

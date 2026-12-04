@@ -2,6 +2,15 @@
 
 ## 2026-12-03
 
+The static probe's `--check-tennis-scene` drives a synthetic Wii Remote
+through one-player selection and reaches the retail Tennis scene.
+`--check-tennis-swing` verifies that retail KPAD reads rest, a synthetic
+accelerometer impulse, and a return to rest. With Aurora, the check also
+presented the court's “Choose positions and press A” screen. A match,
+serve, or hit is not yet verified. Space or right-click sends the same
+pulse in desktop mode; interactive Tennis setup remains unverified.
+The Aurora staging budget is now 64 MiB.
+
 The [native startup probe](docs/startup-probe.md) can mount a local USA Revision 1 data partition, load real disc data through `/dev/di`, and complete the first iteration of translated `mainLoop` (`0x801838F8`). The no-disc check still verifies startup through `OSInit`, `__init_user`, and `main`'s framework initialization before stopping at the disc handoff.
 
 With a disc mounted, `--check-title-scene` verifies that the retail title scene's translated enter and draw return for the same object. The game also reads its title music stream. GX records display lists into guest RAM and decodes complete packets on replay.
@@ -14,7 +23,7 @@ The Aurora build now plays live title audio through SDL with `--render --audio`.
 
 `--check-remote-buttons` pairs one scripted Wii Remote through IOS Bluetooth and verifies neutral, A+B press, hold and release in retail WPAD/KPAD. `--check-sports-menu` navigates both first-run save prompts with D-pad and A, then verifies that the retail sports menu enters and draws. With `--render`, it also verifies the menu's GX display copy reaches the guest-selected XFB. This uses a virtual NAND and does not verify real save files, physical input or gameplay.
 
-`--render --keyboard` now accepts desktop keyboard and mouse input through the same guest Wii Remote path. X11 input and pixel captures verified the D-pad highlight, both pointer axes, and opening Tennis player selection. Clicking **1** dismisses the number-of-players prompt, but the next setup screen and gameplay are not verified. `--check-player-select` repeats the menu-to-player-selection transition headless or through the normal VI handoff. The Aurora staging budget is 32 MiB to accommodate the heavier transition. Live audio is verified at the title; combining it with desktop input is not yet reliable beyond the sports menu.
+`--render --keyboard` now accepts desktop keyboard and mouse input through the same guest Wii Remote path. X11 input and pixel captures verified the D-pad highlight, both pointer axes, and opening Tennis player selection. Clicking **1** dismisses the number-of-players prompt. `--check-player-select` repeats the menu-to-player-selection transition headless or through the normal VI handoff. Live audio is verified at the title; combining it with desktop input is not yet reliable beyond the sports menu.
 
 ## 2026-12-02
 

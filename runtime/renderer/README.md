@@ -28,8 +28,9 @@ to `smoke-output/aurora-smoke.png`. No game data is used.
 The renderer applies two patches to a build-tree copy of the pinned Aurora
 source without changing the checkout. `aurora-preserve-efb.patch` preserves
 guest EFB contents across host frames. `aurora-storage-budget.patch` raises
-the per-frame GX storage budget to 32 MiB: retail menu animation can exceed
-the default 8 MiB, and the Tennis player-selection transition exceeded 16 MiB.
+the per-frame GX storage budget to 64 MiB for the Tennis scene and its setup
+transitions. Retail menu animation can exceed the default 8 MiB, and the
+Tennis player-selection transition exceeded 16 MiB.
 
 ### Local tool and dependency reuse
 

@@ -100,21 +100,17 @@ build=work/rspe01_01/renderer-build
 
 In the focused window, Enter sends A+B, Z or left-click sends A, X sends B,
 and the arrows send the Wii Remote D-pad. The mouse emulates the sensor-bar
-pointer in the rendered picture. Input goes through IOS Bluetooth and the
-translated WPAD/KPAD. Desktop input was verified through selecting Tennis
-and opening its player-selection screen. Run the menu path without
+pointer in the rendered picture. Space or right-click sends a synthetic
+accelerometer pulse and returns the remote to rest. Input goes through IOS
+Bluetooth and the translated WPAD/KPAD. Desktop input was verified through
+selecting Tennis and opening its player-selection screen. Run the menu path without
 `--audio`; live SDL playback has been verified at the title, but a combined
 audio and desktop-input run stalled on the Tennis transition.
 
 On the first-run dialogs, choose **No** to creating a save and **Yes** to
-continuing without one. The probe does not write a real Wii save. This
-fixture is for menu controls; it does not emulate gameplay swings, a
-Nunchuk, or physical Wii Remote pairing.
-
-Choosing **1** in Tennis dismisses the number-of-players prompt but does
-not yet reach a match. The local guest trace advances player selection
-(`0x801D46A0`) to state 6 and stays in the following submenu's state 1
-(`0x801E23B0`); the rendered screen shows the background and cursor.
+continuing without one. The scripted check below goes farther than the
+verified desktop path. The probe does not write a real Wii save or emulate
+a Nunchuk or physical Wii Remote pairing.
 
 ## Play live title audio
 
@@ -190,6 +186,24 @@ With the Aurora build, add `--render` after either menu check. This
 requires the target scene's display copy to reach the enabled VI output
 through the normal XFB path. Use a longer timeout on a software renderer.
 
+## Check scripted Tennis setup and motion
+
+```sh
+timeout 30s work/rspe01_01/native-probe/startup-probe \
+  --disc-dir work/rspe01_01/disc --check-tennis-scene
+timeout 30s work/rspe01_01/native-probe/startup-probe \
+  --disc-dir work/rspe01_01/disc --check-tennis-swing
+```
+
+Both checks drive one-player selection through IOS Bluetooth and retail
+WPAD/KPAD. `--check-tennis-scene` requires the retail Tennis scene to enter
+and issue GX draws. `--check-tennis-swing` additionally reads the retail
+KPAD output in that scene and requires rest, a swing impulse, and a return
+to rest on channel 0. The rendered check reached “Choose positions and
+press A”; it does not start a match or check for a serve or hit. Append
+`--render` with the Aurora build to require Tennis XFB presentation.
+Allow up to 160 seconds on software Vulkan.
+
 ## What the regression check covers
 
 The no-disc `--check` passes only if the probe enters `__start` at
@@ -234,7 +248,7 @@ alongside the Python converter tests.
 
 ## Next runtime goals
 
-1. Wire interactive input through WPAD/KPAD and advance from the sports menu
-   into the first playable sport. Validate pointing and motion in gameplay.
+1. Verify interactive one-player Tennis setup and a serve or hit driven by
+   Wii Remote motion in the guest game.
 2. Add smartphone Wii Remote support (DSU / Cemuhook, including WiiMoteDSU)
    after core gameplay works.

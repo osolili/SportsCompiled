@@ -232,10 +232,11 @@ void ConfigureRemoteChannels(Fixture& bt) {
     assert((bt.Data(0x61) == Bytes{0xA1, 0x30, 0, 0}));
 }
 
-Bytes IrReport(uint16_t buttons = 0, std::initializer_list<uint8_t> dots = {}) {
+Bytes IrReport(uint16_t buttons = 0, std::initializer_list<uint8_t> dots = {},
+               std::array<uint8_t, 3> accel = {0x80, 0x80, 0x9A}) {
     Bytes report{0xA1, 0x33};
     PutLe16(report, buttons);
-    report.insert(report.end(), {0x80, 0x80, 0x9A}); // nominal accelerometer
+    report.insert(report.end(), accel.begin(), accel.end());
     report.insert(report.end(), dots);
     report.resize(19u, 0xFF);
     return report;
@@ -346,7 +347,13 @@ void TestPairSetupAndInput() {
     assert((bt.Data(0x61) == Bytes{0xA1, 0x30, 0, 0x0C})); // held sample
     bt.dev.SetRemoteButtons(0);
     assert((bt.Data(0x61) == Bytes{0xA1, 0x30, 0, 0}));
+    bt.dev.SetRemoteAccel(0xB0, 0x50, 0x80);
+    assert(bt.Poll(kIn).empty()); // accel does not schedule button-only reports
     ConfigureInputReport(bt, 0x12, {0x06, 0x31});
+    assert((bt.Data(0x61) == Bytes{0xA1, 0x31, 0, 0, 0xB0, 0x50, 0x80}));
+    bt.dev.SetRemoteAccel(0xC0, 0x40, 0xA0);
+    assert((bt.Data(0x61) == Bytes{0xA1, 0x31, 0, 0, 0xC0, 0x40, 0xA0}));
+    bt.dev.SetRemoteAccel(0x80, 0x80, 0x9A);
     assert((bt.Data(0x61) == Bytes{0xA1, 0x31, 0, 0, 0x80, 0x80, 0x9A}));
     bt.dev.SetRemotePointer(512u, 384u, true);
     assert(bt.Poll(kIn).empty()); // pointing does not schedule non-IR reports
@@ -373,6 +380,10 @@ void TestPairSetupAndInput() {
     assert(bt.Poll(kIn).empty()); // updates coalesce, with no idle traffic
     bt.dev.SetRemotePointer(512u, 384u, true);
     assert(bt.Data(0x61) == IrReport(0, centered));
+    bt.dev.SetRemoteAccel(0x9A, 0x66, 0xB4);
+    assert(bt.Data(0x61) == IrReport(0, centered, {0x9A, 0x66, 0xB4}));
+    bt.dev.SetRemoteAccel(0x80, 0x80, 0x9A);
+    assert(bt.Data(0x61) == IrReport(0, centered));
     ConfigureInputReport(bt, 0x13, {0x02});
     assert(bt.Data(0x61) == IrReport()); // disabling IR hides a still-visible pointer
 
@@ -381,6 +392,7 @@ void TestPairSetupAndInput() {
     assert((bt.Event(0x05) == Bytes{0, 0x0B, 0, 0x16}));
     assert(bt.Poll(kEvents).empty()); // no unsolicited reconnect in the same HCI session
     bt.dev.SetRemotePointer(512u, 384u, true); // staged before resetting HCI
+    bt.dev.SetRemoteAccel(0xC0, 0x40, 0xA0);
     bt.Hci(0x0C03);
     bt.Complete(0x0C03, {0});
     bt.AddrHci(0x0C0D, {0});
@@ -390,7 +402,7 @@ void TestPairSetupAndInput() {
     ConfigureRemoteChannels(bt);
     ConfigureInputReport(bt, 0x13, {0x06});
     ConfigureInputReport(bt, 0x12, {0x06, 0x33});
-    assert(bt.Data(0x61) == IrReport()); // reset discards the previous pointer
+    assert(bt.Data(0x61) == IrReport()); // reset discards the previous pointer and accel
 }
 
 void TestPairingWithPinAndUnknownChannel() {

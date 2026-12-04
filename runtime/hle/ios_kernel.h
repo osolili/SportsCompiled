@@ -74,6 +74,7 @@ public:
     void SetRemotePointer(uint16_t center_x, uint16_t center_y, bool visible) {
         bt_hci_.SetRemotePointer(center_x, center_y, visible);
     }
+    void SetRemoteAccel(uint8_t x, uint8_t y, uint8_t z) { bt_hci_.SetRemoteAccel(x, y, z); }
     void Reset();
 
     bool StmEventRegistered() const noexcept { return stm_event_registered_; }

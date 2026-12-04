@@ -1,6 +1,7 @@
 #pragma once
 
 #include "hw/gx_interface.h"
+#include "startup_probe/remote_motion.h"
 
 namespace sportscompiled::probe {
 
@@ -10,7 +11,7 @@ void StopAurora();
 // Receives complete guest GX packets, with CALL_DL already expanded.
 void SubmitAuroraPacket(std::span<const uint8_t> packet, void* gx);
 void SetAuroraTextureCopyDestination(uint32_t width, uint32_t height, uint32_t format, bool mipmap);
-enum class DrawnScene { None, Title, SportsMenu, PlayerSelect };
+enum class DrawnScene { None, Title, SportsMenu, PlayerSelect, Tennis };
 void MarkAuroraSceneDraw(DrawnScene scene);
 
 struct Presentation {
@@ -29,6 +30,7 @@ struct AuroraRemoteInput {
     uint16_t camera_x = 0;
     uint16_t camera_y = 0;
     bool pointing = false;
+    RemoteAccel accel = kRestAccel;
 };
 
 // Read the focused Aurora window after its SDL event pump.

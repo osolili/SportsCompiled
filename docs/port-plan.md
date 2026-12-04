@@ -110,10 +110,12 @@ title track from guest AX/AI DMA, plays it through the default SDL device
 when requested, and reaches the retail sports menu using scripted buttons
 through WPAD/KPAD. Desktop D-pad and mouse controls use the same path.
 They were used to reach retail Tennis player selection, which also has
-a scripted headless and rendered checkpoint. The playback check verifies
+a scripted headless and rendered checkpoint. Scripted one-player setup
+now reaches the Tennis scene, where a separate check verifies a synthetic
+accelerometer impulse in retail KPAD output. The playback check verifies
 the SDL stream at the title, not during gameplay.
 
-Next, finish one-player Tennis setup, add swing input, and verify a match.
+Next, verify interactive one-player setup and an in-game serve or hit.
 Add LAN phone input via DSU / Cemuhook
 after core gameplay works. DSU packet compatibility alone does not verify
 Wii Remote pointing, motion, or extension behavior.

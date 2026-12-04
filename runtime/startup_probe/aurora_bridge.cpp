@@ -361,6 +361,7 @@ AuroraRemoteInput ReadAuroraRemoteInput() {
         }
     }
     float x = 0, y = 0;
+    const uint32_t mouse_buttons = SDL_GetMouseState(nullptr, nullptr);
     if (aurora::gamepad::get_mouse_pointer(&x, &y)) {
         // Aurora coordinates increase right/down. The retail cursor moves
         // right as raw camera X falls, and down as raw camera Y rises,
@@ -371,9 +372,22 @@ AuroraRemoteInput ReadAuroraRemoteInput() {
         sample.camera_x = static_cast<uint16_t>(std::lround(511.5f - radius * x));
         sample.camera_y = static_cast<uint16_t>(std::lround(383.5f - 512.f * 0.35f + radius * y));
         sample.pointing = true;
-        if (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK) {
+        if (mouse_buttons & SDL_BUTTON_LMASK) {
             sample.buttons |= a;
         }
+    }
+
+    // Trigger once on the press; holding the control does not retrigger.
+    const bool swing_pressed = keys[SDL_SCANCODE_SPACE] != 0 ||
+                               (mouse_buttons & SDL_BUTTON_RMASK) != 0;
+    static unsigned swing_frame = kSwingFrames;
+    static bool was_swing_pressed = false;
+    if (swing_pressed && !was_swing_pressed && swing_frame == kSwingFrames) {
+        swing_frame = 0;
+    }
+    was_swing_pressed = swing_pressed;
+    if (swing_frame < kSwingFrames) {
+        sample.accel = SwingAccel(swing_frame++);
     }
     return sample;
 }

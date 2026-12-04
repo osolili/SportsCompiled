@@ -6,7 +6,9 @@ constexpr uint16_t kIrSensorWidth = 1024u;
 constexpr uint16_t kIrSensorHeight = 768u;
 constexpr uint16_t kIrHalfSpacing = 48u;
 constexpr uint8_t kIrEnabled = 0x08u;
+constexpr uint8_t kAccelReportMode = 0x31u;
 constexpr uint8_t kIrReportMode = 0x33u;
+constexpr std::array<uint8_t, 3> kNominalAccel{0x80u, 0x80u, 0x9Au};
 
 } // namespace
 
@@ -63,6 +65,16 @@ void BtHciDevice::SetRemotePointer(uint16_t center_x, uint16_t center_y, bool vi
     }
 }
 
+void BtHciDevice::SetRemoteAccel(uint8_t x, uint8_t y, uint8_t z) {
+    if (!remote_enabled_) {
+        return;
+    }
+    remote_.accel = {x, y, z};
+    if (remote_.report_mode == kAccelReportMode || remote_.report_mode == kIrReportMode) {
+        remote_.report_requested = true;
+    }
+}
+
 void BtHciDevice::ResetRemoteLink() {
     for (auto& channel : remote_.channels) {
         channel = {channel.psm, channel.cid};
@@ -72,6 +84,7 @@ void BtHciDevice::ResetRemoteLink() {
     remote_.read_remaining = 0u;
     remote_.buttons = 0u;
     remote_.pointer = {};
+    remote_.accel = kNominalAccel;
     remote_.completed_packets = 0u;
     remote_.next_signal = 0u;
     remote_.report_mode = 0x30u;
@@ -467,8 +480,8 @@ void BtHciDevice::PumpRemote() {
         remote_.read_remaining -= chunk;
     }
     if (remote_.report_requested && acl_in_.size() < kAclBufferCount) {
-        // Nominal level orientation, one G on +Z. Unused IR dots are all 0xFF.
-        std::array<uint8_t, 15> data{0x80, 0x80, 0x9A};
+        std::array<uint8_t, 15> data{};
+        std::copy(remote_.accel.begin(), remote_.accel.end(), data.begin());
         std::fill(data.begin() + 3, data.end(), 0xFFu);
         const auto& pointer = remote_.pointer;
         if (remote_.report_mode == kIrReportMode && pointer.visible &&
@@ -485,7 +498,7 @@ void BtHciDevice::PumpRemote() {
             write_dot(6u, pointer.x + kIrHalfSpacing);
         }
         const size_t size = remote_.report_mode == kIrReportMode ? data.size() :
-                            remote_.report_mode == 0x31u ? 3u : 0u;
+                            remote_.report_mode == kAccelReportMode ? 3u : 0u;
         if (SendRemoteReport(remote_.report_mode, std::span{data}.first(size))) {
             remote_.report_requested = false;
         }
