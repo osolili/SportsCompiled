@@ -11,7 +11,7 @@ void StopAurora();
 // Receives complete guest GX packets, with CALL_DL already expanded.
 void SubmitAuroraPacket(std::span<const uint8_t> packet, void* gx);
 void SetAuroraTextureCopyDestination(uint32_t width, uint32_t height, uint32_t format, bool mipmap);
-enum class DrawnScene { None, Title, SportsMenu, PlayerSelect, Tennis };
+enum class DrawnScene { None, Title, SportsMenu, PlayerSelect, Tennis, TennisMatch };
 void MarkAuroraSceneDraw(DrawnScene scene);
 
 struct Presentation {
@@ -34,6 +34,6 @@ struct AuroraRemoteInput {
 };
 
 // Read the focused Aurora window after its SDL event pump.
-AuroraRemoteInput ReadAuroraRemoteInput();
+AuroraRemoteInput ReadAuroraRemoteInput(bool allow_tennis_swing);
 
 } // namespace sportscompiled::probe

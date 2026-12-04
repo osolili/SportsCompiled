@@ -88,24 +88,33 @@ XFB committed by guest VI with output enabled. That check does not inspect
 pixels. The separate, disc-free renderer smoke verifies XFB pixel contents
 using a two-frame fixture. `--preview-title` is a diagnostic that presents
 the embedded framebuffer (EFB) at the VI handoff, bypassing display-copy
-filtering and clear. Use `--render --audio` for live title audio, or
-`--render --keyboard` for a desktop Wii Remote fixture.
+filtering and clear. Use `--render --audio` for live audio, `--render --keyboard` for desktop
+Wii Remote controls, or `--render --dsu [HOST[:PORT]]` for LAN Cemuhook DSU
+controllers.
 
-## Use desktop controls
+## Use desktop and phone (DSU) controls
 
 ```sh
 build=work/rspe01_01/renderer-build
 "$build/startup-probe" --disc-dir work/rspe01_01/disc --render --keyboard
+"$build/startup-probe" --disc-dir work/rspe01_01/disc --render --audio --dsu 192.168.1.50:26760
 ```
 
-In the focused window, Enter sends A+B, Z or left-click sends A, X sends B,
-and the arrows send the Wii Remote D-pad. The mouse emulates the sensor-bar
-pointer in the rendered picture. Space or right-click sends a synthetic
-accelerometer pulse and returns the remote to rest. Input goes through IOS
-Bluetooth and the translated WPAD/KPAD. Desktop input was verified through
-selecting Tennis and opening its player-selection screen. Run the menu path without
-`--audio`; live SDL playback has been verified at the title, but a combined
-audio and desktop-input run stalled on the Tennis transition.
+In the focused desktop window, Enter sends A+B, Z or left-click sends A, X
+sends B, and the arrows send the Wii Remote D-pad. The mouse emulates the
+sensor-bar pointer in the rendered picture. On the Tennis court, Space or
+right-click sends a synthetic accelerometer sweep and returns the remote to rest.
+With `--dsu [HOST[:PORT]]` (default `127.0.0.1:26760`, slot `0`), the probe
+polls a Cemuhook DSU (`v1001`) UDP server such as `WiiMoteDSU`, mapping
+Cross/Square/Triangle/Circle to `A`/`B`/`1`/`2`, Share/Options/PS to
+`-`/`+`/Home, D-pad, touchpad or Right Stick to sensor-bar pointer coordinates,
+and IMU accelerometer G values to Wii Remote HID bytes (can be combined with
+`--keyboard`). Input goes through IOS Bluetooth and the translated WPAD/KPAD.
+X11 desktop input with `--render --audio --keyboard` (using `SDL_AUDIODRIVER=dummy`)
+was verified through one-player setup, Single Game start, a `Z` toss and
+`Space` serve swing, and a completed point (`2nd Bounce`). Physical
+speaker output and physical LAN smartphone pairing have not yet been tested
+on hardware.
 
 On the first-run dialogs, choose **No** to creating a save and **Yes** to
 continuing without one. The scripted check below goes farther than the
@@ -204,6 +213,37 @@ press A”; it does not start a match or check for a serve or hit. Append
 `--render` with the Aurora build to require Tennis XFB presentation.
 Allow up to 160 seconds on software Vulkan.
 
+## Check a scripted Tennis match, serve, point, and game
+
+```sh
+timeout 45s work/rspe01_01/native-probe/startup-probe \
+  --disc-dir work/rspe01_01/disc --check-tennis-match
+timeout 45s work/rspe01_01/native-probe/startup-probe \
+  --disc-dir work/rspe01_01/disc --check-tennis-serve
+timeout 60s work/rspe01_01/native-probe/startup-probe \
+  --disc-dir work/rspe01_01/disc --check-tennis-point
+timeout 90s work/rspe01_01/native-probe/startup-probe \
+  --disc-dir work/rspe01_01/disc --check-tennis-game
+```
+
+These checks point at **Single Game** and press A using the synthetic Wii
+Remote. The match check requires the retail game to reach on-court play.
+The serve check then presses A to toss the ball, releases A, and sends a
+rotating accelerometer sweep. It requires the retail motion classifier
+to request a human serve action and the retail collision code to register
+contact between that player's racket and the tossed ball. A toss or a
+KPAD motion sample alone does not pass. The point check continues after
+serve contact through the rally until the retail game returns to court
+play with a non-zero point score. The full-game check re-serves on
+subsequent points until the Single Game concludes (`games 3-0`) and enters
+the post-match results phase (`phase 12`).
+
+Append `--render` (optionally with `--audio`) with the Aurora build to
+also require presentation of the on-court, post-serve, post-point, or
+results XFBs. Allow up to 240 seconds on software Vulkan. With
+`SDL_AUDIODRIVER=disk`, `--check-tennis-game --render --audio` also
+verifies continuous non-silent SDL audio streaming through the full match.
+
 ## What the regression check covers
 
 The no-disc `--check` passes only if the probe enters `__start` at
@@ -248,7 +288,12 @@ alongside the Python converter tests.
 
 ## Next runtime goals
 
-1. Verify interactive one-player Tennis setup and a serve or hit driven by
-   Wii Remote motion in the guest game.
-2. Add smartphone Wii Remote support (DSU / Cemuhook, including WiiMoteDSU)
-   after core gameplay works.
+1. Link all `14,161` translated functions from the generated shards (moving
+   past the `6,638`-function `guest_functions.inc` allowlist) to unlock
+   Rematch, Baseball, Bowling, Golf, Boxing, Training, and Fitness.
+2. Build Aurora's SDL3 with PipeWire/PulseAudio support and make `--audio`
+   fall back cleanly instead of exiting when ALSA speaker output is down.
+3. Verify `--dsu` on a physical phone (`WiiMoteDSU`), add gyro-to-IR pointer
+   emulation + axis calibration options, and verify physical speaker audio.
+4. Persist virtual NAND save files to disk and add multi-remote (`2P-4P`) plus
+   Nunchuk extension HLE for Boxing and multiplayer.

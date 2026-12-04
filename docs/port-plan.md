@@ -115,10 +115,20 @@ now reaches the Tennis scene, where a separate check verifies a synthetic
 accelerometer impulse in retail KPAD output. The playback check verifies
 the SDL stream at the title, not during gameplay.
 
-Next, verify interactive one-player setup and an in-game serve or hit.
-Add LAN phone input via DSU / Cemuhook
-after core gameplay works. DSU packet compatibility alone does not verify
-Wii Remote pointing, motion, or extension behavior.
+The [scripted match, serve, point, and full-game checks](startup-probe.md#check-a-scripted-tennis-match-serve-point-and-game)
+start a Single Game, verify a motion-driven human serve through the
+retail racket/ball collision path, verify a completed point, and finish
+the Single Game (`3-0`) into the retail results screen (`phase 12`), with
+SDL disk-driver audio verified through the rendered match.
+X11 desktop input (`--render --audio --keyboard` with the dummy audio
+driver) has also been verified through one-player setup, a serve, and
+a completed point.
+
+The Aurora build also accepts LAN smartphone input via `--dsu [HOST[:PORT]]`
+(Cemuhook DSU `v1001` UDP client, compatible with `WiiMoteDSU`). Unit tests
+and loopback UDP handshake checks verify DSU button, pointer, and
+accelerometer translation; live physical phone Wi-Fi pairing and physical
+speaker output during gameplay still require manual hardware testing.
 
 ## Raspberry Pi 5 stretch goal
 

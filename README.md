@@ -2,7 +2,7 @@
 
 A native PC port of Wii Sports, built with static recompilation.
 
-No Nintendo code, assets, or disc image belong in this repository. You supply your own dump, on your own machine. The first target is Wii Sports USA Revision 1; there is no playable build yet. See [STATUS.md](STATUS.md) and the [port plan](docs/port-plan.md).
+No Nintendo code, assets, or disc image belong in this repository. You supply your own dump, on your own machine. The first target is Wii Sports USA Revision 1 (`RSPE01_01`); an early startup probe plays through 1-player Tennis Single Game, while full multi-sport/multi-player play is still in progress. See [STATUS.md](STATUS.md) and the [port plan](docs/port-plan.md).
 
 ## What is committed
 

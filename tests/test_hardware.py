@@ -150,6 +150,15 @@ class HardwareTests(unittest.TestCase):
             ],
         )
 
+    def test_dsu_client(self):
+        self.run_cpp_test(
+            "test_dsu_client",
+            [
+                TESTS_DIR / "test_dsu_client.cpp",
+                RUNTIME / "startup_probe" / "dsu_client.cpp",
+            ],
+        )
+
     def test_extracted_disc(self):
         self.run_cpp_test(
             "test_extracted_disc",

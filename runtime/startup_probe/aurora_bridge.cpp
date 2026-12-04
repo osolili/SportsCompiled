@@ -50,6 +50,11 @@ struct Palette {
     int slot = -1;
     uint32_t format = 0;
 };
+struct BoundArray {
+    const uint8_t* data = nullptr;
+    uint32_t size = 0;
+};
+std::array<BoundArray, 16> bound_arrays{};
 std::array<Palette, 1024> palettes{};
 unsigned palette_slots = 0;
 
@@ -96,6 +101,11 @@ bool BindArray(const hw::GxInterface& gx, unsigned slot, uint32_t size) {
         Reject("GX array", addr);
         return false;
     }
+    auto& bound = bound_arrays[slot];
+    if (bound.data == data && size <= bound.size) {
+        return true;
+    }
+    bound = {data, size};
     Extension(GX_AURORA_LOAD_ARRAYBASE | slot, uint64_t{reinterpret_cast<uintptr_t>(data)},
               size, uint8_t{0}); // Guest arrays are big-endian.
     return true;
@@ -288,6 +298,9 @@ void SubmitAuroraPacket(std::span<const uint8_t> packet, void* user) {
     if (opcode == 0 || (opcode == 0x08 && (packet[1] & 0xF0) == 0xA0)) {
         return; // Filter NOPs and translate guest array bases at the point of use.
     }
+    if (opcode == 0x48) {
+        bound_arrays.fill({});
+    }
     if (opcode == 0x60) {
         SubmitBp(packet);
         return;
@@ -327,6 +340,7 @@ Presentation PresentAuroraXfb(uint32_t current_xfb, bool output_enabled) {
     aurora::video::set_black(!output_enabled);
     aurora_end_frame();
     copied_xfb = 0;
+    bound_arrays.fill({});
     const bool encoded = aurora_wait_for_frame_worker_for(100000);
     aurora_get_present_timing(&after);
     const uint32_t draws = encoded ? aurora_get_stats()->drawCallCount : 0;
@@ -335,10 +349,14 @@ Presentation PresentAuroraXfb(uint32_t current_xfb, bool output_enabled) {
             .scene = copied_scene, .draw_calls = draws};
 }
 
-AuroraRemoteInput ReadAuroraRemoteInput() {
+AuroraRemoteInput ReadAuroraRemoteInput(bool allow_tennis_swing) {
+    static unsigned swing_frame = kSwingFrames;
+    static bool was_swing_pressed = false;
     AuroraRemoteInput sample;
     const auto* window = aurora_get_window();
     if (window == nullptr || SDL_GetKeyboardFocus() != window) {
+        swing_frame = kSwingFrames;
+        was_swing_pressed = false;
         return sample;
     }
 
@@ -380,9 +398,9 @@ AuroraRemoteInput ReadAuroraRemoteInput() {
     // Trigger once on the press; holding the control does not retrigger.
     const bool swing_pressed = keys[SDL_SCANCODE_SPACE] != 0 ||
                                (mouse_buttons & SDL_BUTTON_RMASK) != 0;
-    static unsigned swing_frame = kSwingFrames;
-    static bool was_swing_pressed = false;
-    if (swing_pressed && !was_swing_pressed && swing_frame == kSwingFrames) {
+    if (!allow_tennis_swing) {
+        swing_frame = kSwingFrames;
+    } else if (swing_pressed && !was_swing_pressed && swing_frame == kSwingFrames) {
         swing_frame = 0;
     }
     was_swing_pressed = swing_pressed;

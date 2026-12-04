@@ -25,12 +25,14 @@ check verifies both that host frame start preserves the EFB and that the
 window displays the copied XFB, not the later EFB. The capture is written
 to `smoke-output/aurora-smoke.png`. No game data is used.
 
-The renderer applies two patches to a build-tree copy of the pinned Aurora
+The renderer applies four patches to a build-tree copy of the pinned Aurora
 source without changing the checkout. `aurora-preserve-efb.patch` preserves
 guest EFB contents across host frames. `aurora-storage-budget.patch` raises
-the per-frame GX storage budget to 64 MiB for the Tennis scene and its setup
-transitions. Retail menu animation can exceed the default 8 MiB, and the
-Tennis player-selection transition exceeded 16 MiB.
+the per-frame GX storage budget to 128 MiB as headroom alongside per-slot
+`GX_AURORA_LOAD_ARRAYBASE` deduplication in `aurora_bridge.cpp`.
+`aurora-viewport-bias.patch` and `aurora-gx-viewport-bias.patch` align
+Aurora's viewport bias (`342.0f`) with the retail Wii SDK and Aurora's
+scissor bias so partial EFB saves/restores do not shift by 2 pixels.
 
 ### Local tool and dependency reuse
 

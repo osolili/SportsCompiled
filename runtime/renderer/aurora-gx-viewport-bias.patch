@@ -1,0 +1,14 @@
+diff --git a/GXTransform.cpp b/GXTransform.cpp
+--- a/GXTransform.cpp
++++ b/GXTransform.cpp
+@@ -146,8 +146,8 @@ void GXSetViewportJitter(f32 left, f32 top, f32 width, f32 height, f32 nearZ, f3
+ 
+   sx = width / 2.0f;
+   sy = -height / 2.0f;
+-  ox = 340.0f + (left + width / 2.0f);
+-  oy = 340.0f + (top + height / 2.0f);
++  ox = 342.0f + (left + width / 2.0f);
++  oy = 342.0f + (top + height / 2.0f);
+   zmin = sZScale * nearZ;
+   zmax = sZScale * farZ;
+   sz = zmax - zmin;

@@ -46,7 +46,7 @@ if [[ -n ${GCC_INSTALL_DIR:-} ]]; then
     flags+=("--gcc-install-dir=$GCC_INSTALL_DIR")
 fi
 
-sources=("$probe/probe.cpp" "runtime/hw/processor_interface.cpp"
+sources=("$probe/probe.cpp" "$probe/dsu_client.cpp" "runtime/hw/processor_interface.cpp"
          "runtime/hw/interrupt_controllers.cpp" "runtime/hw/audio_interface.cpp"
          "runtime/hw/ax_mixer.cpp" "runtime/hw/dsp_controller.cpp" "runtime/hw/mi_controller.cpp"
          "runtime/hw/exi_controller.cpp" "runtime/hw/si_controller.cpp" "runtime/hw/video_interface.cpp"

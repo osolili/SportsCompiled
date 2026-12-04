@@ -65,11 +65,13 @@ file(COPY "${SPORTS_AURORA_SOURCE_DIR}/CMakeLists.txt"
           "${SPORTS_AURORA_SOURCE_DIR}/cmake" "${SPORTS_AURORA_SOURCE_DIR}/extern"
           "${SPORTS_AURORA_SOURCE_DIR}/include" "${SPORTS_AURORA_SOURCE_DIR}/lib"
      DESTINATION "${aurora_overlay}"
-     PATTERN "recording.cpp" EXCLUDE PATTERN "resources.hpp" EXCLUDE)
+     PATTERN "recording.cpp" EXCLUDE PATTERN "resources.hpp" EXCLUDE
+     PATTERN "gx/regs.cpp" EXCLUDE PATTERN "dolphin/gx/GXTransform.cpp" EXCLUDE)
 
-function(sports_patch_aurora_gfx file patch_name)
+function(sports_patch_aurora relpath patch_name)
+    get_filename_component(file "${relpath}" NAME)
     set(patch "${CMAKE_CURRENT_LIST_DIR}/${patch_name}")
-    set(original "${SPORTS_AURORA_SOURCE_DIR}/lib/gfx/${file}")
+    set(original "${SPORTS_AURORA_SOURCE_DIR}/lib/${relpath}")
     set(scratch "${CMAKE_CURRENT_BINARY_DIR}/patch-input")
     file(MAKE_DIRECTORY "${scratch}")
     file(COPY_FILE "${original}" "${scratch}/${file}")
@@ -84,11 +86,13 @@ function(sports_patch_aurora_gfx file patch_name)
     if (NOT patch_result EQUAL 0 OR patched_sha STREQUAL original_sha)
         message(FATAL_ERROR "Could not apply ${patch_name} to pinned Aurora.")
     endif()
-    file(COPY_FILE "${scratch}/${file}" "${aurora_overlay}/lib/gfx/${file}" ONLY_IF_DIFFERENT)
+    file(COPY_FILE "${scratch}/${file}" "${aurora_overlay}/lib/${relpath}" ONLY_IF_DIFFERENT)
 endfunction()
 
-sports_patch_aurora_gfx(recording.cpp aurora-preserve-efb.patch)
-sports_patch_aurora_gfx(resources.hpp aurora-storage-budget.patch)
+sports_patch_aurora(gfx/recording.cpp aurora-preserve-efb.patch)
+sports_patch_aurora(gfx/resources.hpp aurora-storage-budget.patch)
+sports_patch_aurora(gx/regs.cpp aurora-viewport-bias.patch)
+sports_patch_aurora(dolphin/gx/GXTransform.cpp aurora-gx-viewport-bias.patch)
 
 # Prebuilt Dawn's imported target can depend on Threads::Threads. Define it
 # here so it remains visible from both the app and nested Aurora scopes.
