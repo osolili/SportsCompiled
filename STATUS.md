@@ -26,11 +26,12 @@ multi-device play remain unverified on this workstation.
 
 ## Next goals
 
-1. Link all `14,161` translated functions (replacing the `6,638`-function
-   `guest_functions.inc` allowlist with the full shard build) to unlock
-   Rematch, Baseball, Bowling, Golf, Boxing, Training, and Fitness.
-2. Enable PipeWire/PulseAudio support in the Aurora SDL3 build and add a
-   non-fatal audio fallback when no default ALSA/speaker device opens.
+1. Validate Bowling, Baseball, Golf, Training, and Rematch end-to-end on the
+   new `--all-functions` (`14,161`-function) probe build and fix any newly
+   reached MMIO/HLE/GX gaps.
+2. Enable PipeWire/PulseAudio support in the Aurora SDL3 build so desktop
+   speaker audio works out of the box (interactive `--render --audio` now
+   falls back cleanly to muted play if ALSA/audio device open fails).
 3. Verify `--dsu` against a physical phone running `WiiMoteDSU` and add
    gyroscope-to-IR pointing plus axis calibration options.
 4. Persist virtual NAND / Wii Sports save files to disk rather than skipping

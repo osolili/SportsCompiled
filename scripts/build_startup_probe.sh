@@ -4,14 +4,16 @@ umask 077
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 check=false
+all_functions=false
 aurora_build=
 while (( $# )); do
     case $1 in
         --check) check=true; shift ;;
+        --all-functions) all_functions=true; shift ;;
         --aurora-build)
             aurora_build=${2:?--aurora-build requires a configured runtime/renderer CMake directory}
             shift 2 ;;
-        *) printf 'Usage: %s [--check] [--aurora-build PATH]\n' "$0" >&2; exit 2 ;;
+        *) printf 'Usage: %s [--check] [--all-functions] [--aurora-build PATH]\n' "$0" >&2; exit 2 ;;
     esac
 done
 
@@ -59,18 +61,51 @@ sources=("$probe/probe.cpp" "$probe/dsu_client.cpp" "runtime/hw/processor_interf
          "$runtime/src/ppc_helpers.cpp" "$runtime/src/fpu_helpers.cpp"
          "$runtime/src/ppc_quantized.cpp"
          "$generated/data_sections_init.cpp" "$generated/data_sections_init_blobs.S")
-pattern='^PROBE_FUNCTION\([A-F0-9]{8}, (func_[A-F0-9]{8})\)'
-while IFS= read -r line; do
-    if [[ $line =~ $pattern ]]; then
-        sources+=("$generated/functions/${BASH_REMATCH[1]}.cpp")
-    elif [[ -n $line && $line != //* ]]; then
-        printf 'Invalid probe function: %s\n' "$line" >&2
-        exit 2
-    fi
-done < "$probe/guest_functions.inc"
 
-mkdir -p "$output/tmp" "$output/obj/runtime" "$output/obj/generated"
+mkdir -p "$output/tmp" "$output/obj/runtime" "$output/obj/generated" "$output/obj/shards"
 export TMPDIR="$PWD/$output/tmp"
+if $all_functions; then
+    all_inc="$PWD/$output/all_guest_functions.inc"
+    unity_dir="$PWD/$output/unity_shards"
+    mkdir -p "$unity_dir"
+    python3 - "$PWD/$generated/functions" "$all_inc" "$unity_dir" <<'PY'
+import re, sys
+from pathlib import Path
+fn_dir, out_inc, unity_dir = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+entries = []
+for p in fn_dir.iterdir():
+    m = re.fullmatch(r"func_([0-9A-Fa-f]{8})\.cpp", p.name)
+    if m:
+        addr = m.group(1).upper()
+        entries.append((int(addr, 16), addr))
+entries.sort()
+content = "".join(f"PROBE_FUNCTION({addr}, func_{addr})\n" for _, addr in entries)
+if not out_inc.exists() or out_inc.read_text() != content:
+    out_inc.write_text(content)
+
+shards = 72
+for idx in range(shards):
+    chunk = entries[idx::shards]
+    shard_path = unity_dir / f"unity_{idx:02d}.cpp"
+    body = "".join(f'#include "{fn_dir}/func_{addr}.cpp"\n' for _, addr in chunk)
+    if not shard_path.exists() or shard_path.read_text() != body:
+        shard_path.write_text(body)
+PY
+    for shard in "$output/unity_shards"/unity_*.cpp; do
+        sources+=("$shard")
+    done
+else
+    pattern='^PROBE_FUNCTION\([A-F0-9]{8}, (func_[A-F0-9]{8})\)'
+    while IFS= read -r line; do
+        if [[ $line =~ $pattern ]]; then
+            sources+=("$generated/functions/${BASH_REMATCH[1]}.cpp")
+        elif [[ -n $line && $line != //* ]]; then
+            printf 'Invalid probe function: %s\n' "$line" >&2
+            exit 2
+        fi
+    done < "$probe/guest_functions.inc"
+fi
+
 if [[ -n $aurora_build ]]; then
     if [[ ! -f $aurora_build/CMakeCache.txt ]]; then
         printf '%s\n' 'Configure runtime/renderer with CMake before passing --aurora-build.' >&2
@@ -83,7 +118,7 @@ fi
 flags_stamp="$output/obj/flags.stamp"
 printf '%s\n' "$cxx" "${flags[@]}" > "$flags_stamp.tmp"
 if [[ ! -f $flags_stamp ]] || ! cmp -s "$flags_stamp.tmp" "$flags_stamp"; then
-    rm -rf "$output/obj/generated"/*.o
+    rm -rf "$output/obj/generated"/*.o "$output/obj/shards"/*.o
     mv "$flags_stamp.tmp" "$flags_stamp"
 else
     rm -f "$flags_stamp.tmp"
@@ -99,9 +134,21 @@ for src in "${sources[@]}"; do
         if [[ ! -f $obj || $src -nt $obj ]]; then
             compile_jobs+=("$src" "$obj")
         fi
+    elif [[ $src == "$output/unity_shards/"* ]]; then
+        obj="$output/obj/shards/${base}.o"
+        objects+=("$obj")
+        if [[ ! -f $obj || $src -nt $obj ]]; then
+            compile_jobs+=("$src" "$obj")
+        fi
     else
         safe=${src//\//_}
         obj="$output/obj/runtime/${safe}.o"
+        if [[ $src == runtime/startup_probe/probe.cpp ]]; then
+            probe_suffix=""
+            $all_functions && probe_suffix+=".all"
+            [[ -n ${SPORTS_AURORA_CACHE_DIR:-} ]] && probe_suffix+=".aurora"
+            obj=${obj%.o}${probe_suffix}.o
+        fi
         objects+=("$obj")
         compile_jobs+=("$src" "$obj")
     fi
@@ -109,6 +156,9 @@ done
 
 if (( ${#compile_jobs[@]} > 0 )); then
     jobs=$(nproc 2>/dev/null || echo 4)
+    export SPORTS_ALL_FUNCTIONS_INC=""
+    $all_functions && export SPORTS_ALL_FUNCTIONS_INC="$all_inc"
+    export SPORTS_SHARD_INCLUDE="$PWD/$generated/build_shards/base_common"
     printf '%s\0' "${compile_jobs[@]}" | xargs -0 -n 2 -P "$jobs" bash -c '
         cxx=$1; shift
         src=${@: -2:1}
@@ -123,9 +173,12 @@ if (( ${#compile_jobs[@]} > 0 )); then
             done
             "$cxx" -x c -std=c11 "${c_flags[@]}" -c "$src" -o "$obj"
         else
-            if [[ -n ${SPORTS_AURORA_CACHE_DIR:-} && $src == runtime/startup_probe/probe.cpp ]]; then
-                flags+=(-DSPORTS_ENABLE_AURORA "-DSPORTS_AURORA_CACHE_DIR=\"$SPORTS_AURORA_CACHE_DIR\"")
-                obj=${obj%.o}.aurora.o
+            if [[ $src == */build_shards/base_common/* ]]; then
+                flags+=("-I$SPORTS_SHARD_INCLUDE")
+            fi
+            if [[ $src == runtime/startup_probe/probe.cpp ]]; then
+                [[ -n ${SPORTS_ALL_FUNCTIONS_INC:-} ]] && flags+=("-DSPORTS_GUEST_FUNCTIONS_INC=\"$SPORTS_ALL_FUNCTIONS_INC\"")
+                [[ -n ${SPORTS_AURORA_CACHE_DIR:-} ]] && flags+=(-DSPORTS_ENABLE_AURORA "-DSPORTS_AURORA_CACHE_DIR=\"$SPORTS_AURORA_CACHE_DIR\"")
             fi
             "$cxx" "${flags[@]}" -c "$src" -o "$obj"
         fi
@@ -139,9 +192,6 @@ fi
 if [[ -n $aurora_build ]]; then
     object_list="$PWD/$output/obj/aurora-objects.txt"
     for obj in "${objects[@]}"; do
-        if [[ $obj == */runtime_startup_probe_probe.cpp.o ]]; then
-            obj=${obj%.o}.aurora.o
-        fi
         printf '%s/%s\n' "$PWD" "$obj"
     done > "$object_list"
     cmake -S runtime/renderer -B "$aurora_build" \

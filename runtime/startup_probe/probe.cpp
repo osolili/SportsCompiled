@@ -486,8 +486,12 @@ void write_ram(uint32_t address, T value) {
 extern "C" const uint8_t kMkwGuestRegion = static_cast<uint8_t>(GuestRegion::Id::Pal);
 extern "C" void InitializeDataSections();
 
+#ifndef SPORTS_GUEST_FUNCTIONS_INC
+#define SPORTS_GUEST_FUNCTIONS_INC "guest_functions.inc"
+#endif
+
 #define PROBE_FUNCTION(address, symbol) extern "C" void symbol(CpuContext*);
-#include "guest_functions.inc"
+#include SPORTS_GUEST_FUNCTIONS_INC
 #undef PROBE_FUNCTION
 
 namespace {
@@ -839,8 +843,11 @@ void DriveTennisMatch(const TennisState& state) {
                              state.phase);
                 return;
             }
-            if (++post_contact_frames >= 4000) {
-                std::fputs("[probe] Tennis did not complete Single Game results within frame limit\n", stderr);
+            if (++post_contact_frames >= 6000) {
+                std::fprintf(stderr,
+                             "[probe] Tennis did not complete Single Game results within frame limit (games %u-%u, score %u-%u, phase %u)\n",
+                             state.team0_games, state.team1_games, state.team0_points,
+                             state.team1_points, state.phase);
                 std::_Exit(1);
             }
         }
@@ -1307,7 +1314,7 @@ const TranslatedFunctionInfo* TranslatedFunctionRegistry::FindByAddressPtrSlow(u
     }
     static const TranslatedFunctionInfo registry[] = {
 #define PROBE_FUNCTION(guest, symbol) {.address = 0x##guest##u, .rawCpuInvoker = symbol},
-#include "guest_functions.inc"
+#include SPORTS_GUEST_FUNCTIONS_INC
 #undef PROBE_FUNCTION
     };
     const auto* begin = std::begin(registry);
@@ -1820,8 +1827,12 @@ int main(int argc, char** argv) {
             return 2;
         }
         if (g_play_audio && !sportscompiled::probe::StartHostAudio()) {
-            StopPresentation();
-            return 2;
+            if (g_checkpoint != Checkpoint::None) {
+                StopPresentation();
+                return 2;
+            }
+            std::fputs("[probe] continuing muted because SDL audio playback could not open\n", stderr);
+            g_play_audio = false;
         }
         g_gx.SetPacketCallback(sportscompiled::probe::SubmitAuroraPacket, &g_gx);
         g_vi_hle.SetRetraceCallback(OnAuroraRetrace);

@@ -17,6 +17,10 @@ and libstdc++ 15.
 bash scripts/build_startup_probe.sh --check
 ```
 
+Pass `--all-functions` to compile and link all `14,161` translated functions
+via generated unity shards (`work/rspe01_01/native-probe/unity_shards/`) while
+keeping `InvokeDirectCpu` HLE hooks intact.
+
 Set `CXX` if Clang is not available as `clang++`. For a relocatable Clang
 installation, `GCC_INSTALL_DIR` can point at the GCC directory that contains
 the libstdc++ toolchain files. The executable, its logs, and its temporary
@@ -133,7 +137,9 @@ once the title starts drawing. SDL converts from 32 kHz stereo PCM16 to the
 device format as needed. The stream waits for 96 ms of PCM before playback
 starts and caps its queue at 192 ms so latency cannot grow without bound.
 Build SDL with a desktop audio backend (for example ALSA or PipeWire) to
-hear speaker output. The probe logs the selected driver.
+hear speaker output. The probe logs the selected driver, and in interactive
+`--render --audio` mode falls back cleanly to muted playback if no playback
+device opens.
 
 For a bounded check without speakers, use SDL's disk backend:
 
