@@ -31,8 +31,8 @@ class Fixture {
 public:
     BtHciDevice dev;
 
-    explicit Fixture(bool enabled = true) {
-        dev.EnableRemoteFixture(enabled);
+    explicit Fixture(bool enabled = true, size_t remote_count = 1u) {
+        dev.EnableRemoteFixture(enabled, remote_count);
         dev.Open();
     }
 
@@ -59,23 +59,27 @@ public:
         Hci(code, payload);
     }
 
-    void SendAcl(uint16_t cid, Bytes body, size_t split = 0u) {
+    void SendAclHandle(uint16_t handle, uint16_t cid, Bytes body, size_t split = 0u) {
         Bytes l2cap;
         PutLe16(l2cap, static_cast<uint16_t>(body.size()));
         PutLe16(l2cap, cid);
         l2cap.insert(l2cap.end(), body.begin(), body.end());
         if (split != 0u) {
             assert(split < l2cap.size());
-            Fragment(0x2000, std::span{l2cap}.first(split));
-            Fragment(0x1000, std::span{l2cap}.subspan(split));
+            FragmentHandle(handle, 0x2000, std::span{l2cap}.first(split));
+            FragmentHandle(handle, 0x1000, std::span{l2cap}.subspan(split));
         } else {
-            Fragment(0x2000, l2cap);
+            FragmentHandle(handle, 0x2000, l2cap);
         }
     }
 
-    void Fragment(uint16_t flags, std::span<const uint8_t> body) {
+    void SendAcl(uint16_t cid, Bytes body, size_t split = 0u) {
+        SendAclHandle(kHandle, cid, std::move(body), split);
+    }
+
+    void FragmentHandle(uint16_t handle, uint16_t flags, std::span<const uint8_t> body) {
         Bytes packet;
-        PutLe16(packet, kHandle | flags);
+        PutLe16(packet, handle | flags);
         PutLe16(packet, static_cast<uint16_t>(body.size()));
         packet.insert(packet.end(), body.begin(), body.end());
         std::copy(packet.begin(), packet.end(), ram.begin() + 0x100);
@@ -83,11 +87,15 @@ public:
         assert(result.ios_return == 0 && result.callback_result == static_cast<int>(packet.size()));
     }
 
-    void Signal(uint8_t code, uint8_t id, Bytes body) {
+    void SignalHandle(uint16_t handle, uint8_t code, uint8_t id, Bytes body) {
         Bytes signal{code, id};
         PutLe16(signal, static_cast<uint16_t>(body.size()));
         signal.insert(signal.end(), body.begin(), body.end());
-        SendAcl(1, signal);
+        SendAclHandle(handle, 1, signal);
+    }
+
+    void Signal(uint8_t code, uint8_t id, Bytes body) {
+        SignalHandle(kHandle, code, id, std::move(body));
     }
 
     Bytes Poll(uint8_t endpoint) {
@@ -127,13 +135,14 @@ public:
                                     static_cast<uint8_t>(opcode >> 8)}));
     }
 
-    void Credits(uint8_t packets = 1u) {
-        assert((Event(0x13) == Bytes{1, 0x0B, 0, packets, 0}));
+    void Credits(uint8_t packets = 1u, uint16_t handle = kHandle) {
+        assert((Event(0x13) == Bytes{1, static_cast<uint8_t>(handle),
+                                     static_cast<uint8_t>(handle >> 8u), packets, 0}));
     }
 
-    Bytes Data(uint16_t cid) {
+    Bytes Data(uint16_t cid, uint16_t handle = kHandle) {
         const auto bytes = Poll(kIn);
-        assert(bytes.size() >= 8 && Le16(bytes, 0) == 0x200Bu);
+        assert(bytes.size() >= 8 && Le16(bytes, 0) == (0x2000u | handle));
         assert(Le16(bytes, 2) == bytes.size() - 4u && Le16(bytes, 4) == bytes.size() - 8u);
         assert(Le16(bytes, 6) == cid);
         return {bytes.begin() + 8, bytes.end()};
@@ -433,10 +442,74 @@ void TestPairingWithPinAndUnknownChannel() {
     assert((bt.Data(1) == Bytes{3, 10, 8, 0, 0x40, 0, 0x58, 0, 0, 0, 0, 0}));
 }
 
+void TestMultiRemotePairingAndReports() {
+    const auto dinf = BtHciDevice::RemoteDeviceInfo(2u);
+    assert(dinf[0] == 2u);
+    assert(dinf[1] == 0x00 && dinf[6] == 0x01);
+    assert(dinf[1u + 70u + 5u] == 0x02);
+    assert(dinf[0x2BDu + 70u + 5u] == 0x02);
+
+    Fixture bt(true, 2u);
+    assert(bt.dev.RemoteFixtureCount() == 2u);
+    bt.Hci(0x0C0D, {0, 0, 0, 0, 0, 0, 1});
+    const auto keys = bt.Event(0x15);
+    assert(keys.size() == 1u + 2u * 22u && keys[0] == 2u);
+    assert(keys[1] == 0x01 && keys[23] == 0x02);
+    bt.Complete(0x0C0D, {0, 2, 0, 2, 0});
+
+    bt.Hci(0x0C1A, {2});
+    bt.Complete(0x0C1A, {0});
+
+    // Remote 0 pairs first; Remote 1 waits until Remote 0's L2CAP channels are ready.
+    const auto req0 = bt.Event(0x04);
+    assert(req0[0] == 0x01);
+    bt.Hci(0x0409, {1, 0, 0, 0xA9, 0x1E, 0, 0});
+    bt.Status(0x0409);
+    assert(bt.Event(0x12)[1] == 0x01);
+    assert((bt.Event(0x03) == Bytes{0, 0x0B, 0, 1, 0, 0, 0xA9, 0x1E, 0, 1, 0}));
+    assert(bt.Poll(kEvents).empty()); // Remote 1 waits cleanly for Remote 0 channels
+
+    ConfigureRemoteChannels(bt);
+
+    // Now Remote 1 initiates connection with handle 0x000C.
+    const auto req1 = bt.Event(0x04);
+    assert(req1[0] == 0x02);
+    bt.Hci(0x0409, {2, 0, 0, 0xA9, 0x1E, 0, 0});
+    bt.Status(0x0409);
+    assert(bt.Event(0x12)[1] == 0x02);
+    assert((bt.Event(0x03) == Bytes{0, 0x0C, 0, 2, 0, 0, 0xA9, 0x1E, 0, 1, 0}));
+
+    for (uint8_t channel = 0; channel < 2; ++channel) {
+        const uint8_t local_cid = 0x40 + channel;
+        const uint8_t guest_cid = 0x70 + channel;
+        const auto connect = bt.Data(1, 0x000Cu);
+        assert(connect[0] == 2 && connect[4] == 0x11 + channel * 2);
+        bt.SignalHandle(0x000Cu, 3, connect[1], {guest_cid, 0, local_cid, 0, 0, 0, 0, 0});
+        bt.Credits(1, 0x000Cu);
+        const auto configure = bt.Data(1, 0x000Cu);
+        bt.SignalHandle(0x000Cu, 4, 0xC1, {local_cid, 0, 0, 0, 1, 2, 0x00, 0x02});
+        bt.SignalHandle(0x000Cu, 5, configure[1], {local_cid, 0, 0, 0, 0, 0});
+        bt.Credits(2, 0x000Cu);
+        assert((bt.Data(1, 0x000Cu) == Bytes{5, 0xC1, 6, 0, guest_cid, 0, 0, 0, 0, 0}));
+    }
+    assert((bt.Data(0x71, 0x000Cu) == Bytes{0xA1, 0x30, 0, 0}));
+
+    bt.dev.SetRemoteButtons(0u, 0x0800u); // P1 A
+    bt.dev.SetRemoteButtons(1u, 0x0400u); // P2 B
+    const auto r1 = bt.Poll(kIn);
+    const auto r2 = bt.Poll(kIn);
+    assert(Le16(r1, 0) != Le16(r2, 0));
+    const auto p1 = (Le16(r1, 0) == 0x200Bu) ? r1 : r2;
+    const auto p2 = (Le16(r1, 0) == 0x200Cu) ? r1 : r2;
+    assert((Bytes(p1.begin() + 8, p1.end()) == Bytes{0xA1, 0x30, 0x00, 0x08}));
+    assert((Bytes(p2.begin() + 8, p2.end()) == Bytes{0xA1, 0x30, 0x00, 0x04}));
+}
+
 } // namespace
 
 int main() {
     TestOptInAndSysconf();
     TestPairSetupAndInput();
     TestPairingWithPinAndUnknownChannel();
+    TestMultiRemotePairingAndReports();
 }

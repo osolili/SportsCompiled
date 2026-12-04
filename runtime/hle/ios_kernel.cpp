@@ -192,7 +192,7 @@ void IosKernel::Reset() {
     for (auto& slot : fds_) {
         slot = FdSlot{};
     }
-    sysconf_ = BuildDefaultSysconf(remote_fixture_);
+    sysconf_ = BuildDefaultSysconf(remote_fixture_, remote_count_);
     setting_txt_ = BuildDefaultSettingTxt();
     SeedDefaultNandDirs();
     nand_host_dir_.clear();
@@ -297,13 +297,14 @@ bool IosKernel::RemoveHostPath(const std::string& virtual_path) const {
     return !ec;
 }
 
-void IosKernel::EnableRemoteFixture() {
-    sysconf_ = BuildDefaultSysconf(true);
-    bt_hci_.EnableRemoteFixture();
+void IosKernel::EnableRemoteFixture(size_t remote_count) {
     remote_fixture_ = true;
+    remote_count_ = std::clamp<size_t>(remote_count, 1u, BtHciDevice::kMaxRemotes);
+    sysconf_ = BuildDefaultSysconf(true, remote_count_);
+    bt_hci_.EnableRemoteFixture(true, remote_count_);
 }
 
-std::vector<uint8_t> IosKernel::BuildDefaultSysconf(bool remote_fixture) {
+std::vector<uint8_t> IosKernel::BuildDefaultSysconf(bool remote_fixture, size_t remote_count) {
     struct SysconfEntry {
         uint8_t type;
         const char* name;
@@ -337,7 +338,7 @@ std::vector<uint8_t> IosKernel::BuildDefaultSysconf(bool remote_fixture) {
         buf[cursor++] = entry.value;
     }
     if (remote_fixture) {
-        const auto info = BtHciDevice::RemoteDeviceInfo();
+        const auto info = BtHciDevice::RemoteDeviceInfo(remote_count);
         write_entry(std::size(kDefaults), kScTypeBigArray, "BT.DINF");
         WriteBe16(buf.data() + cursor, static_cast<uint16_t>(info.size() - 1));
         cursor += 2;

@@ -41,6 +41,14 @@ uint32_t ReadLe32(const uint8_t* p) noexcept {
            (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
 }
 
+uint64_t ReadLe64(const uint8_t* p) noexcept {
+    uint64_t value = 0u;
+    for (size_t i = 0; i < 8u; ++i) {
+        value |= static_cast<uint64_t>(p[i]) << (i * 8u);
+    }
+    return value;
+}
+
 float ReadLeFloat(const uint8_t* p) noexcept {
     float value = 0.0f;
     static_assert(sizeof(float) == 4);
@@ -184,6 +192,7 @@ bool ParseDsuDataPacket(std::span<const uint8_t> packet, uint8_t expected_slot,
     if (buttons2 & 0x20u) parsed.buttons |= kRemoteA;
     if (buttons2 & 0x10u) parsed.buttons |= kRemoteB;
     if (home != 0u) parsed.buttons |= kRemoteHome;
+    parsed.recenter_requested = (buttons1 & 0x06u) != 0u; // L3 or R3 recenters gyro cursor
 
     // Touchpad takes priority if active; otherwise virtual IR maps from Right Stick.
     float norm_x = 0.0f;
@@ -213,9 +222,36 @@ bool ParseDsuDataPacket(std::span<const uint8_t> packet, uint8_t expected_slot,
     const float ay = ReadLeFloat(packet.data() + 80);
     const float az = ReadLeFloat(packet.data() + 84);
     parsed.accel = DsuAccelToRemoteBytes(ax, ay, az);
+    parsed.motion_timestamp_us = ReadLe64(packet.data() + 68);
+    const float gp = ReadLeFloat(packet.data() + 88);
+    const float gy = ReadLeFloat(packet.data() + 92);
+    const float gr = ReadLeFloat(packet.data() + 96);
+    parsed.gyro_pitch_dps = std::isfinite(gp) ? gp : 0.0f;
+    parsed.gyro_yaw_dps = std::isfinite(gy) ? gy : 0.0f;
+    parsed.gyro_roll_dps = std::isfinite(gr) ? gr : 0.0f;
 
     out = parsed;
     return true;
+}
+
+bool ParseDsuEndpointSpec(std::string_view spec, std::string& host, std::string& port,
+                          uint8_t& slot) {
+    slot = 0u;
+    std::string_view endpoint = spec;
+    const size_t slash = spec.rfind('/');
+    if (slash != std::string_view::npos) {
+        const std::string_view slot_view = spec.substr(slash + 1u);
+        uint8_t parsed_slot = 0u;
+        const auto [ptr, ec] =
+            std::from_chars(slot_view.data(), slot_view.data() + slot_view.size(), parsed_slot);
+        if (slot_view.empty() || ec != std::errc{} || ptr != slot_view.data() + slot_view.size() ||
+            parsed_slot >= 4u) {
+            return false;
+        }
+        slot = parsed_slot;
+        endpoint = spec.substr(0u, slash);
+    }
+    return ParseDsuEndpoint(endpoint, host, port);
 }
 
 bool ParseDsuEndpoint(std::string_view endpoint, std::string& host, std::string& port) {
@@ -307,11 +343,24 @@ bool DsuClient::Open(std::string_view endpoint, uint8_t slot, bool accept_any_sl
     sock_fd_ = fd;
     slot_ = slot;
     accept_any_slot_ = accept_any_slot;
-    peer_desc_ = host + ":" + port;
+    peer_desc_ = host + ":" + port + " (slot " + std::to_string(slot_) + ")";
     state_ = DsuRemoteState{};
     has_packet_ = false;
+    has_gyro_timestamp_ = false;
+    gyro_norm_x_ = 0.0f;
+    gyro_norm_y_ = 0.0f;
     SendSubscribeRequests(Clock::now());
     return true;
+}
+
+bool DsuClient::OpenSpec(std::string_view spec) {
+    std::string host;
+    std::string port;
+    uint8_t parsed_slot = 0u;
+    if (!ParseDsuEndpointSpec(spec, host, port, parsed_slot)) {
+        return false;
+    }
+    return Open(host + ":" + port, parsed_slot, false);
 }
 
 void DsuClient::Close() noexcept {
@@ -321,6 +370,9 @@ void DsuClient::Close() noexcept {
     }
     state_ = DsuRemoteState{};
     has_packet_ = false;
+    has_gyro_timestamp_ = false;
+    gyro_norm_x_ = 0.0f;
+    gyro_norm_y_ = 0.0f;
 }
 
 void DsuClient::SendSubscribeRequests(Clock::time_point now) noexcept {
@@ -361,6 +413,38 @@ bool DsuClient::Poll(DsuRemoteState& out) {
 
         if (!has_packet_ || IsNewerPacketNumber(candidate.packet_number, state_.packet_number) ||
             (now - last_packet_ >= kDisconnectTimeout)) {
+            if (gyro_pointer_enabled_ && !candidate.has_pointer_input) {
+                if (candidate.recenter_requested) {
+                    gyro_norm_x_ = 0.0f;
+                    gyro_norm_y_ = 0.0f;
+                } else if (has_gyro_timestamp_ &&
+                           candidate.motion_timestamp_us > last_gyro_timestamp_us_) {
+                    const float dt = std::min(
+                        0.1f,
+                        static_cast<float>(candidate.motion_timestamp_us - last_gyro_timestamp_us_) *
+                            1e-6f);
+                    constexpr float kDeadzoneDps = 2.5f;
+                    constexpr float kHalfScreenDeg = 35.0f;
+                    const float yaw =
+                        std::abs(candidate.gyro_yaw_dps) > kDeadzoneDps ? candidate.gyro_yaw_dps : 0.0f;
+                    const float pitch = std::abs(candidate.gyro_pitch_dps) > kDeadzoneDps ?
+                                            candidate.gyro_pitch_dps :
+                                            0.0f;
+                    gyro_norm_x_ = std::clamp(gyro_norm_x_ - (yaw * dt) / kHalfScreenDeg, -1.0f, 1.0f);
+                    gyro_norm_y_ =
+                        std::clamp(gyro_norm_y_ - (pitch * dt) / kHalfScreenDeg, -1.0f, 1.0f);
+                }
+                const auto [gx, gy] = NormalizedScreenToRemotePointer(gyro_norm_x_, gyro_norm_y_);
+                candidate.camera_x = gx;
+                candidate.camera_y = gy;
+                candidate.pointing = true;
+                candidate.has_pointer_input =
+                    std::abs(gyro_norm_x_) > 0.01f || std::abs(gyro_norm_y_) > 0.01f;
+            }
+            if (candidate.motion_timestamp_us != 0u) {
+                last_gyro_timestamp_us_ = candidate.motion_timestamp_us;
+                has_gyro_timestamp_ = true;
+            }
             state_ = candidate;
             has_packet_ = true;
             last_packet_ = now;
@@ -370,6 +454,7 @@ bool DsuClient::Poll(DsuRemoteState& out) {
     if (state_.connected && (now - last_packet_ >= kDisconnectTimeout)) {
         state_ = DsuRemoteState{};
         has_packet_ = false;
+        has_gyro_timestamp_ = false;
     }
 
     out = state_;

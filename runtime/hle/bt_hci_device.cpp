@@ -86,7 +86,9 @@ void BtHciDevice::Reset() {
     open_ = false;
     event_read_ = {};
     acl_read_ = {};
-    remote_.keys_read = false;
+    for (auto& remote : remotes_) {
+        remote.keys_read = false;
+    }
     ResetControllerState();
 }
 
@@ -99,17 +101,21 @@ void BtHciDevice::ResetControllerState() {
     scan_enable_ = 0u;
     inquiry_mode_ = 0u;
     page_timeout_ = 0x2000u;
-    ResetRemoteLink();
-    // The guest retains imported keys across its post-firmware-patch HCI
-    // Reset. A new USB session must still perform its own key import.
-    remote_.page_attempted = false;
+    for (auto& remote : remotes_) {
+        ResetRemoteLink(remote);
+        // The guest retains imported keys across its post-firmware-patch HCI
+        // Reset. A new USB session must still perform its own key import.
+        remote.page_attempted = false;
+    }
 }
 
 void BtHciDevice::Open() {
     open_ = true;
     event_read_ = {};
     acl_read_ = {};
-    remote_.keys_read = false;
+    for (auto& remote : remotes_) {
+        remote.keys_read = false;
+    }
     ResetControllerState();
 }
 

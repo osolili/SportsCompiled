@@ -39,6 +39,7 @@ public:
     static constexpr uint8_t kEpEvents = 0x81u;
     static constexpr uint8_t kEpAclIn = 0x82u;
     static constexpr uint8_t kEpAclOut = 0x02u;
+    static constexpr size_t kMaxRemotes = 4u;
 
     // Called on the IOS pump thread for a complete HCI ACL packet (4-byte header, no H4
     // type byte). The packet view is valid only during the call. The handler may enqueue
@@ -52,20 +53,26 @@ public:
     void Open();
     void Close(std::vector<BtAsyncCompletion>& completions);
 
-    // Opt-in deterministic, pre-registered RVL-CNT-01. Configure before Open,
-    // on the IOS pump thread. No physical device or network is consulted.
-    void EnableRemoteFixture(bool enabled = true) noexcept;
+    // Opt-in deterministic, pre-registered RVL-CNT-01 fixture(s). Configure
+    // before Open, on the IOS pump thread. No physical device or network is consulted.
+    void EnableRemoteFixture(bool enabled = true, size_t remote_count = 1u) noexcept;
+    size_t RemoteFixtureCount() const noexcept { return remote_enabled_ ? remote_count_ : 0u; }
     // WPAD core-button mask (A+B = 0x0C00). Request one input sample; if the
     // queue is full, the latest requested sample is retried by the IOS pump.
-    void SetRemoteButtons(uint16_t buttons);
+    void SetRemoteButtons(uint16_t buttons) { SetRemoteButtons(0u, buttons); }
+    void SetRemoteButtons(size_t slot, uint16_t buttons);
     // Raw 1024x768 IR sensor center (neutral: 512,384), with no axis conversion.
     // Off-sensor centers are hidden; edge centers are clamped to keep both dots valid.
     // Like buttons, request a sample on the IOS pump thread, but only in mode 0x33.
-    void SetRemotePointer(uint16_t center_x, uint16_t center_y, bool visible);
+    void SetRemotePointer(uint16_t center_x, uint16_t center_y, bool visible) {
+        SetRemotePointer(0u, center_x, center_y, visible);
+    }
+    void SetRemotePointer(size_t slot, uint16_t center_x, uint16_t center_y, bool visible);
     // Raw 8-bit accelerometer samples (0x80 = 0G, 0x9A = +1G). Requests a sample on
     // the IOS pump thread in accelerometer report modes (0x31 or 0x33).
-    void SetRemoteAccel(uint8_t x, uint8_t y, uint8_t z);
-    static std::array<uint8_t, 0x461> RemoteDeviceInfo() noexcept; // Raw BT.DINF value
+    void SetRemoteAccel(uint8_t x, uint8_t y, uint8_t z) { SetRemoteAccel(0u, x, y, z); }
+    void SetRemoteAccel(size_t slot, uint8_t x, uint8_t y, uint8_t z);
+    static std::array<uint8_t, 0x461> RemoteDeviceInfo(size_t remote_count = 1u) noexcept; // Raw BT.DINF value
 
     // The caller owns user_data and must detach the handler before it expires. The
     // binding survives resets and takes priority over the built-in ACL fixture.
@@ -126,9 +133,11 @@ private:
         std::array<RemoteChannel, 2> channels{{{0x11u, 0x40u}, {0x13u, 0x41u}}};
         std::array<uint8_t, 0x1700> eeprom{};
         std::array<uint8_t, 16> key{};
+        std::array<uint8_t, 6> address{};
         std::vector<uint8_t> l2cap_frame;
         RemotePointer pointer{};
         std::array<uint8_t, 3> accel{0x80u, 0x80u, 0x9Au};
+        uint16_t handle = 0x000Bu;
         uint16_t read_address = 0;
         uint16_t read_remaining = 0;
         uint16_t buttons = 0;
@@ -148,18 +157,26 @@ private:
         bool report_requested = false;
     };
 
+    static std::array<uint8_t, 6> RemoteAddress(size_t slot) noexcept;
+    RemoteState* FindRemoteByAddress(std::span<const uint8_t> address) noexcept;
+    RemoteState* FindRemoteByHandle(uint16_t handle) noexcept;
     bool HandleRemoteHci(uint16_t opcode, std::span<const uint8_t> params);
-    void ResetRemoteLink();
+    void ResetRemoteLink(RemoteState& remote);
     void PumpRemote();
+    void PumpRemoteReports(RemoteState& remote);
     void ReceiveRemoteAcl(std::span<const uint8_t> packet);
-    void ReceiveRemoteSignal(std::span<const uint8_t> frame);
-    void ReceiveRemoteReport(RemoteChannel& channel, std::span<const uint8_t> payload);
-    void RemoteConnectionComplete(uint8_t status, std::span<const uint8_t> address);
-    void RemoteDisconnect(uint8_t reason);
-    uint8_t NextRemoteSignal() noexcept;
-    bool SendRemoteData(uint16_t cid, std::span<const uint8_t> payload);
-    bool SendRemoteSignal(uint8_t code, uint8_t id, std::span<const uint8_t> payload);
-    bool SendRemoteReport(uint8_t id, std::span<const uint8_t> payload);
+    void ReceiveRemoteSignal(RemoteState& remote, std::span<const uint8_t> frame);
+    void ReceiveRemoteReport(RemoteState& remote, RemoteChannel& channel,
+                             std::span<const uint8_t> payload);
+    void RemoteConnectionComplete(uint8_t status, uint16_t handle,
+                                  std::span<const uint8_t> address);
+    void RemoteDisconnect(RemoteState& remote, uint8_t reason);
+    uint8_t NextRemoteSignal(RemoteState& remote) noexcept;
+    bool SendRemoteData(const RemoteState& remote, uint16_t cid, std::span<const uint8_t> payload);
+    bool SendRemoteSignal(const RemoteState& remote, uint8_t code, uint8_t id,
+                          std::span<const uint8_t> payload);
+    bool SendRemoteReport(const RemoteState& remote, uint8_t id,
+                          std::span<const uint8_t> payload);
     void QueueRemoteEvent(uint8_t code, std::span<const uint8_t> payload);
     void QueueCommandStatus(uint16_t opcode, uint8_t status);
 
@@ -179,7 +196,9 @@ private:
     uint8_t inquiry_mode_ = 0u;
     uint16_t page_timeout_ = 0x2000u;
     bool remote_enabled_ = false;
-    RemoteState remote_{};
+    size_t remote_count_ = 1u;
+    size_t pump_cursor_ = 0u;
+    std::array<RemoteState, kMaxRemotes> remotes_{};
 };
 
 } // namespace sportscompiled::hle

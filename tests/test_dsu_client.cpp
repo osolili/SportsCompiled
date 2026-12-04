@@ -48,12 +48,20 @@ void WriteLeFloat(uint8_t* p, float v) {
     std::memcpy(p, &v, sizeof(v));
 }
 
+void WriteLe64(uint8_t* p, uint64_t v) {
+    for (size_t i = 0; i < 8u; ++i) {
+        p[i] = static_cast<uint8_t>((v >> (i * 8u)) & 0xFFu);
+    }
+}
+
 std::array<uint8_t, 100> MakeServerDataPacket(uint8_t slot, uint8_t slot_state, uint8_t active,
                                               uint32_t packet_number, uint8_t buttons1,
                                               uint8_t buttons2, uint8_t home, uint8_t rx,
                                               uint8_t ry, float ax, float ay, float az,
                                               bool touch1 = false, uint16_t tx = 0,
-                                              uint16_t ty = 0) {
+                                              uint16_t ty = 0, uint64_t ts_us = 0,
+                                              float gp = 0.0f, float gy = 0.0f,
+                                              float gr = 0.0f) {
     std::array<uint8_t, 100> pkt{};
     pkt[0] = 'D';
     pkt[1] = 'S';
@@ -83,9 +91,13 @@ std::array<uint8_t, 100> MakeServerDataPacket(uint8_t slot, uint8_t slot_state, 
         WriteLe16(pkt.data() + 58, tx);
         WriteLe16(pkt.data() + 60, ty);
     }
+    WriteLe64(pkt.data() + 68, ts_us);
     WriteLeFloat(pkt.data() + 76, ax);
     WriteLeFloat(pkt.data() + 80, ay);
     WriteLeFloat(pkt.data() + 84, az);
+    WriteLeFloat(pkt.data() + 88, gp);
+    WriteLeFloat(pkt.data() + 92, gy);
+    WriteLeFloat(pkt.data() + 96, gr);
     WriteLe32(pkt.data() + 8, ComputeDsuPacketCrc32(pkt));
     return pkt;
 }
@@ -118,6 +130,13 @@ int TestRequestsAndEndpointParsing() {
     CHECK(host == "::1" && port == "26765");
     CHECK(!ParseDsuEndpoint("host:0", host, port));
     CHECK(!ParseDsuEndpoint("host:notaport", host, port));
+
+    uint8_t slot = 9u;
+    CHECK(ParseDsuEndpointSpec("192.168.1.50/2", host, port, slot));
+    CHECK(host == "192.168.1.50" && port == "26760" && slot == 2u);
+    CHECK(ParseDsuEndpointSpec("192.168.1.50:26761/3", host, port, slot));
+    CHECK(host == "192.168.1.50" && port == "26761" && slot == 3u);
+    CHECK(!ParseDsuEndpointSpec("192.168.1.50/4", host, port, slot));
     return 0;
 }
 
@@ -248,11 +267,72 @@ int TestUdpLoopbackHandshake() {
     return 0;
 }
 
+int TestGyroPointerAndRecenter() {
+    const int srv = ::socket(AF_INET, SOCK_DGRAM, 0);
+    CHECK(srv >= 0);
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    CHECK(::bind(srv, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0);
+
+    socklen_t addr_len = sizeof(addr);
+    CHECK(::getsockname(srv, reinterpret_cast<sockaddr*>(&addr), &addr_len) == 0);
+    const uint16_t port = ntohs(addr.sin_port);
+
+    DsuClient client;
+    client.SetGyroPointerEnabled(true);
+    CHECK(client.OpenSpec("127.0.0.1:" + std::to_string(port) + "/1"));
+
+    sockaddr_in peer{};
+    socklen_t peer_len = sizeof(peer);
+    for (int i = 0; i < 2; ++i) {
+        pollfd pfd{srv, POLLIN, 0};
+        CHECK(::poll(&pfd, 1, 1000) == 1);
+        std::array<uint8_t, 128> req{};
+        peer_len = sizeof(peer);
+        CHECK(::recvfrom(srv, req.data(), req.size(), 0, reinterpret_cast<sockaddr*>(&peer),
+                         &peer_len) == 28);
+    }
+
+    const auto p1 = MakeServerDataPacket(1u, 2u, 1u, 1u, 0u, 0u, 0u, 128u, 128u, 0.0f, 0.0f, 1.0f,
+                                         false, 0u, 0u, 1000000ULL, 0.0f, 0.0f, 0.0f);
+    CHECK(::sendto(srv, p1.data(), p1.size(), 0, reinterpret_cast<const sockaddr*>(&peer),
+                   peer_len) == static_cast<ssize_t>(p1.size()));
+    DsuRemoteState s1;
+    CHECK(client.Poll(s1));
+
+    // Yaw left (-70 deg/s for 0.1s -> +0.2 norm_x -> cursor moves right, camera_x drops).
+    const auto p2 = MakeServerDataPacket(1u, 2u, 1u, 2u, 0u, 0u, 0u, 128u, 128u, 0.0f, 0.0f, 1.0f,
+                                         false, 0u, 0u, 1100000ULL, 25.0f, -70.0f, 0.0f);
+    CHECK(::sendto(srv, p2.data(), p2.size(), 0, reinterpret_cast<const sockaddr*>(&peer),
+                   peer_len) == static_cast<ssize_t>(p2.size()));
+    DsuRemoteState s2;
+    CHECK(client.Poll(s2));
+    CHECK(s2.has_pointer_input);
+    CHECK(s2.camera_x < s1.camera_x && s2.camera_y < s1.camera_y);
+
+    // L3 (0x02 in buttons1) recenters gyro cursor back to neutral center.
+    const auto p3 = MakeServerDataPacket(1u, 2u, 1u, 3u, 0x02u, 0u, 0u, 128u, 128u, 0.0f, 0.0f,
+                                         1.0f, false, 0u, 0u, 1150000ULL, 0.0f, 0.0f, 0.0f);
+    CHECK(::sendto(srv, p3.data(), p3.size(), 0, reinterpret_cast<const sockaddr*>(&peer),
+                   peer_len) == static_cast<ssize_t>(p3.size()));
+    DsuRemoteState s3;
+    CHECK(client.Poll(s3));
+    CHECK(s3.camera_x == s1.camera_x && s3.camera_y == s1.camera_y);
+
+    client.Close();
+    ::close(srv);
+    return 0;
+}
+
 } // namespace
 
 int main() {
     if (TestRequestsAndEndpointParsing() != 0) return 1;
     if (TestPacketDecodingAndMapping() != 0) return 1;
     if (TestUdpLoopbackHandshake() != 0) return 1;
+    if (TestGyroPointerAndRecenter() != 0) return 1;
     return 0;
 }

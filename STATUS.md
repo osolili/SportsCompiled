@@ -1,5 +1,21 @@
 # Status
 
+## 2026-12-04
+
+[BtHciDevice](runtime/hle/bt_hci_device.h) and [IosKernel](runtime/hle/ios_kernel.h)
+now support up to four paired Wii Remotes (`kMaxRemotes = 4`, sequential pairing
+handshakes on handles `0x000B`–`0x000E`, per-slot `BT.DINF`, and round-robin
+HID reports). The Aurora probe now accepts repeatable `--dsu [HOST[:PORT][/SLOT]]`
+endpoints for 1P–4P LAN phones (`WiiMoteDSU`) plus `--dsu-gyro` for integrated
+pitch/yaw gyro IR pointing (`L3`/`R3` recenter). Both `test_dsu_client` and
+`test_bt_remote_fixture` pass (`Ran 13 tests OK`), and a two-player loopback
+DSU check (`--render --dsu ... --dsu ... --dsu-gyro --nand-dir`) paired both
+remotes, saved `RPSports.dat` + `banner.bin`, and navigated Title → Sports Menu
+→ Player Select. `renderer-build`'s SDL3 ALSA backend (`libasound.so.2`) also
+passed `--check-title-playback` via the desktop PipeWire-ALSA route when
+`XDG_RUNTIME_DIR` exposes `pipewire-0` (`64644` frames consumed, `0` dropped,
+`0` empty periods).
+
 ## 2026-12-03
 
 `--check-tennis-match` selects **Single Game** with the scripted Wii Remote
@@ -43,13 +59,12 @@ boot 2.
 
 ## Next goals
 
-1. Add multi-slot Wii Remote pairing (`2P–4P`) and multi-phone `--dsu` slots
-   plus optional gyro-to-IR pointing and axis calibration for LAN TV play.
-2. Enable PipeWire/PulseAudio support in the Aurora SDL3 build so desktop
-   speaker audio works out of the box (interactive `--render --audio` now
-   falls back cleanly to muted play if ALSA/audio device open fails).
-3. Test physical phone Wi-Fi pairing (`WiiMoteDSU`) and measure Raspberry Pi 5
-   ARM64 build & frame pacing across Tennis, Bowling, Baseball, and Golf.
+1. Test physical phone Wi-Fi pairing (`WiiMoteDSU` across 1P–4P) and physical
+   desktop/TV speaker output during active Tennis, Baseball, Bowling, and Golf play.
+2. Build and measure Raspberry Pi 5 (Linux ARM64) frame pacing and Vulkan
+   presentation across Tennis, Bowling, Baseball, and Golf.
+3. Add clean ALSA/PipeWire detection hints (or header shim) so fresh Aurora CMake
+   builds without `-dev` packages enable desktop audio out of the box.
 4. Optionally add Nunchuk extension reporting in IOS Bluetooth HLE if Boxing
    is pursued later.
 

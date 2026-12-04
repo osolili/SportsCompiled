@@ -16,12 +16,17 @@ namespace sportscompiled::probe {
 struct DsuRemoteState {
     bool connected = false;
     bool has_pointer_input = false;
+    bool recenter_requested = false;
     uint16_t buttons = 0;
     uint16_t camera_x = 0;
     uint16_t camera_y = 0;
     bool pointing = false;
     RemoteAccel accel = kRestAccel;
     uint32_t packet_number = 0;
+    uint64_t motion_timestamp_us = 0;
+    float gyro_pitch_dps = 0.0f;
+    float gyro_yaw_dps = 0.0f;
+    float gyro_roll_dps = 0.0f;
 };
 
 constexpr uint16_t kDsuProtocolVersion = 1001u;
@@ -50,8 +55,10 @@ RemoteAccel DsuAccelToRemoteBytes(float accel_x_g, float accel_y_g, float accel_
 bool ParseDsuDataPacket(std::span<const uint8_t> packet, uint8_t expected_slot,
                         DsuRemoteState& out, bool ignore_slot = false) noexcept;
 
-// Parse "HOST", "HOST:PORT", or "[IPV6]:PORT" into host and numeric/service port strings.
+// Parse "HOST", "HOST:PORT", or "[IPV6]:PORT" (plus optional "/SLOT") into parts.
 bool ParseDsuEndpoint(std::string_view endpoint, std::string& host, std::string& port);
+bool ParseDsuEndpointSpec(std::string_view spec, std::string& host, std::string& port,
+                          uint8_t& slot);
 
 // Non-blocking UDP Cemuhook DSU client subscribing to one phone/controller slot.
 class DsuClient {
@@ -63,7 +70,16 @@ public:
     DsuClient& operator=(const DsuClient&) = delete;
 
     bool Open(std::string_view endpoint, uint8_t slot = 0, bool accept_any_slot = false);
+    // Open "HOST[:PORT][/SLOT]" using the embedded slot (defaults to 0).
+    bool OpenSpec(std::string_view spec);
     void Close() noexcept;
+
+    void SetGyroPointerEnabled(bool enabled) noexcept { gyro_pointer_enabled_ = enabled; }
+    bool GyroPointerEnabled() const noexcept { return gyro_pointer_enabled_; }
+    void RecenterGyroPointer() noexcept {
+        gyro_norm_x_ = 0.0f;
+        gyro_norm_y_ = 0.0f;
+    }
 
     bool IsOpen() const noexcept { return sock_fd_ >= 0; }
     const std::string& PeerDescription() const noexcept { return peer_desc_; }
@@ -83,6 +99,11 @@ private:
     std::string peer_desc_;
     DsuRemoteState state_{};
     bool has_packet_ = false;
+    bool gyro_pointer_enabled_ = false;
+    bool has_gyro_timestamp_ = false;
+    uint64_t last_gyro_timestamp_us_ = 0;
+    float gyro_norm_x_ = 0.0f;
+    float gyro_norm_y_ = 0.0f;
     Clock::time_point last_subscribe_{};
     Clock::time_point last_packet_{};
 };

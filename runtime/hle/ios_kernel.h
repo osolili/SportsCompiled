@@ -71,14 +71,24 @@ public:
         disc_read_user_data_ = user_data;
     }
     // Configure before guest boot so SYSCONF and the HCI pairing state agree.
-    void EnableRemoteFixture();
+    void EnableRemoteFixture(size_t remote_count = 1u);
+    size_t RemoteFixtureCount() const noexcept { return bt_hci_.RemoteFixtureCount(); }
     // Mount and persist virtual NAND files (/title, /shared2, /tmp) under host_dir.
     bool SetNandDirectory(const std::string& host_dir);
     void SetRemoteButtons(uint16_t buttons) { bt_hci_.SetRemoteButtons(buttons); }
+    void SetRemoteButtons(size_t slot, uint16_t buttons) {
+        bt_hci_.SetRemoteButtons(slot, buttons);
+    }
     void SetRemotePointer(uint16_t center_x, uint16_t center_y, bool visible) {
         bt_hci_.SetRemotePointer(center_x, center_y, visible);
     }
+    void SetRemotePointer(size_t slot, uint16_t center_x, uint16_t center_y, bool visible) {
+        bt_hci_.SetRemotePointer(slot, center_x, center_y, visible);
+    }
     void SetRemoteAccel(uint8_t x, uint8_t y, uint8_t z) { bt_hci_.SetRemoteAccel(x, y, z); }
+    void SetRemoteAccel(size_t slot, uint8_t x, uint8_t y, uint8_t z) {
+        bt_hci_.SetRemoteAccel(slot, x, y, z);
+    }
     void Reset();
 
     bool StmEventRegistered() const noexcept { return stm_event_registered_; }
@@ -100,7 +110,8 @@ public:
 
     bool PopPendingCompletion(BtAsyncCompletion& out) noexcept;
 
-    static std::vector<uint8_t> BuildDefaultSysconf(bool remote_fixture = false);
+    static std::vector<uint8_t> BuildDefaultSysconf(bool remote_fixture = false,
+                                                    size_t remote_count = 1u);
     static std::vector<uint8_t> BuildDefaultSettingTxt();
 
 private:
@@ -167,6 +178,7 @@ private:
     std::map<std::string, NandFile> nand_files_;
     bool stm_event_registered_ = false;
     bool remote_fixture_ = false;
+    size_t remote_count_ = 1u;
     BtHciDevice bt_hci_{};
     std::deque<BtAsyncCompletion> pending_completions_{};
 };

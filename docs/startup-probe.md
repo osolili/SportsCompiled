@@ -93,38 +93,42 @@ pixels. The separate, disc-free renderer smoke verifies XFB pixel contents
 using a two-frame fixture. `--preview-title` is a diagnostic that presents
 the embedded framebuffer (EFB) at the VI handoff, bypassing display-copy
 filtering and clear. Use `--render --audio` for live audio, `--render --keyboard` for desktop
-Wii Remote controls, or `--render --dsu [HOST[:PORT]]` for LAN Cemuhook DSU
-controllers.
+Wii Remote controls, or repeatable `--render --dsu [HOST[:PORT][/SLOT]]`
+(with optional `--dsu-gyro`) for 1P–4P LAN Cemuhook DSU controllers.
 
 ## Use desktop and phone (DSU) controls
 
 ```sh
 build=work/rspe01_01/renderer-build
 "$build/startup-probe" --disc-dir work/rspe01_01/disc --render --keyboard --nand-dir work/rspe01_01/nand
-"$build/startup-probe" --disc-dir work/rspe01_01/disc --render --audio --dsu 192.168.1.50:26760 --nand-dir work/rspe01_01/nand
+"$build/startup-probe" --disc-dir work/rspe01_01/disc --render --audio \
+  --dsu 192.168.1.50:26760/0 --dsu 192.168.1.51:26760/0 --dsu-gyro --nand-dir work/rspe01_01/nand
 ```
 
 In the focused desktop window, Enter sends A+B, Z or left-click sends A, X
 sends B, and the arrows send the Wii Remote D-pad. The mouse emulates the
 sensor-bar pointer in the rendered picture. On the Tennis court, Space or
 right-click sends a synthetic accelerometer sweep and returns the remote to rest.
-With `--dsu [HOST[:PORT]]` (default `127.0.0.1:26760`, slot `0`), the probe
-polls a Cemuhook DSU (`v1001`) UDP server such as `WiiMoteDSU`, mapping
-Cross/Square/Triangle/Circle to `A`/`B`/`1`/`2`, Share/Options/PS to
-`-`/`+`/Home, D-pad, touchpad or Right Stick to sensor-bar pointer coordinates,
-and IMU accelerometer G values to Wii Remote HID bytes (can be combined with
-`--keyboard`). Input goes through IOS Bluetooth and the translated WPAD/KPAD.
-X11 desktop input with `--render --audio --keyboard` (using `SDL_AUDIODRIVER=dummy`)
-was verified through one-player setup, Single Game start, a `Z` toss and
-`Space` serve swing, and a completed point (`2nd Bounce`). Physical
-speaker output and physical LAN smartphone pairing have not yet been tested
-on hardware.
+With repeatable `--dsu [HOST[:PORT][/SLOT]]` (up to 4 remotes; defaults to
+`127.0.0.1:26760/0`), the probe polls Cemuhook DSU (`v1001`) UDP servers such
+as `WiiMoteDSU`, mapping Cross/Square/Triangle/Circle to `A`/`B`/`1`/`2`,
+Share/Options/PS to `-`/`+`/Home, D-pad, touchpad or Right Stick to sensor-bar
+pointer coordinates, and IMU accelerometer G values to Wii Remote HID bytes
+(player 1 can be combined with `--keyboard`). Pass `--dsu-gyro` to integrate DSU
+pitch/yaw gyro degrees/s into IR cursor aiming whenever touchpad and Right Stick
+are idle (`L3`/`R3` recenters the gyro cursor). Input goes through IOS Bluetooth
+and the translated WPAD/KPAD. X11 desktop input with `--render --audio --keyboard`
+(using `SDL_AUDIODRIVER=dummy`) was verified through one-player setup, Single
+Game start, a `Z` toss and `Space` serve swing, and a completed point (`2nd Bounce`);
+a two-player UDP loopback check verified `--dsu ... --dsu ... --dsu-gyro --nand-dir`
+through pairing, save creation, Sports Menu, and Player Select. Physical speaker
+output and physical LAN smartphone pairing have not yet been tested on hardware.
 
 On the first-run dialogs, choose **No** to creating a save and **Yes** to
 continuing without one—or pass `--nand-dir PATH` (such as
 `work/rspe01_01/nand`) to persist `/title/00010000/52535045/data/`
-(`RPSports.dat` and `banner.bin`) across boots. The probe does not yet
-emulate a Nunchuk or multiple paired Wii Remotes.
+(`RPSports.dat` and `banner.bin`) across boots. Up to four paired Wii Remotes
+are supported; the probe does not yet emulate a Nunchuk extension.
 
 ## Play live title audio
 
