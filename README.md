@@ -38,4 +38,9 @@ These are references. Their source trees are not part of this repository.
 
 ## License
 
-No license is chosen yet. WiiCompiled is GPL-3. Code taken from it stays under that license.
+SportsCompiled's original source and documentation are licensed under
+[GNU GPL version 3 only](LICENSE) (`GPL-3.0-only`). Upstream code retains
+its own license and notices, including WiiCompiled (GPLv3) and Aurora (MIT).
+
+This license does not cover Nintendo's game code, assets, or disc data.
+Keep your disc dump, extracts, and game-derived build output local.

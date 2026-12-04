@@ -119,3 +119,12 @@ Next, verify interactive one-player setup and an in-game serve or hit.
 Add LAN phone input via DSU / Cemuhook
 after core gameplay works. DSU packet compatibility alone does not verify
 Wii Remote pointing, motion, or extension behavior.
+
+## Raspberry Pi 5 stretch goal
+
+Keep x86-64 Linux as the primary development target through the first
+playable Tennis match. For Raspberry Pi 5, first bring up the headless
+probe on 64-bit ARM Linux, then measure that same match at 480p with
+hardware rendering. Building the ARM64 executable and sustaining full
+game speed are separate milestones. A self-contained TV setup with
+phone controllers on local Wi-Fi is a stretch goal, not current support.
