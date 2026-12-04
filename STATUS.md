@@ -24,20 +24,34 @@ phone apps such as `WiiMoteDSU`. Unit and loopback UDP tests verify packet
 decoding and probe handshake; physical phone Wi-Fi pairing on LAN and
 multi-device play remain unverified on this workstation.
 
+With `--all-functions` (`scripts/build_startup_probe.sh --all-functions`,
+building all `14,161` functions via 72 unity shards while keeping
+`InvokeDirectCpu` HLE hooks active) and two unsplit trailing `blr` stubs
+registered (`0x80269610`, `0x802DBC10`), all four core sports — Tennis
+(`--check-tennis-game`), Baseball (`--check-baseball-scene`), Bowling
+(`--check-bowling-scene`), and Golf through Course Select onto the course
+(`--check-golf-scene`) — now enter and present cleanly both headless and
+under Aurora (`--render`).
+
+[IosKernel](runtime/hle/ios_kernel.h) also now implements `/dev/fs` file
+creation, read/write/seek, directory enumeration, rename, and deletion, with
+host-directory save persistence via `--nand-dir PATH`. A two-boot `--render
+--dsu --nand-dir` check verified Wii Sports writing retail `RPSports.dat`
+(`131072` bytes) and `banner.bin` (`29344` bytes) on boot 1 and loading the
+saved file straight past the title `A+B` prompt into the sports menu on
+boot 2.
+
 ## Next goals
 
-1. Validate Bowling, Baseball, Golf, Training, and Rematch end-to-end on the
-   new `--all-functions` (`14,161`-function) probe build and fix any newly
-   reached MMIO/HLE/GX gaps.
+1. Add multi-slot Wii Remote pairing (`2P–4P`) and multi-phone `--dsu` slots
+   plus optional gyro-to-IR pointing and axis calibration for LAN TV play.
 2. Enable PipeWire/PulseAudio support in the Aurora SDL3 build so desktop
    speaker audio works out of the box (interactive `--render --audio` now
    falls back cleanly to muted play if ALSA/audio device open fails).
-3. Verify `--dsu` against a physical phone running `WiiMoteDSU` and add
-   gyroscope-to-IR pointing plus axis calibration options.
-4. Persist virtual NAND / Wii Sports save files to disk rather than skipping
-   save creation every launch.
-5. Support multiple Wii Remotes (`2P-4P`) and Nunchuk extension reporting in
-   IOS Bluetooth HLE (needed for Boxing and multiplayer).
+3. Test physical phone Wi-Fi pairing (`WiiMoteDSU`) and measure Raspberry Pi 5
+   ARM64 build & frame pacing across Tennis, Bowling, Baseball, and Golf.
+4. Optionally add Nunchuk extension reporting in IOS Bluetooth HLE if Boxing
+   is pursued later.
 
 The static probe's `--check-tennis-scene` drives a synthetic Wii Remote
 through one-player selection and reaches the retail Tennis scene.

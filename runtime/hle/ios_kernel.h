@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <map>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -70,6 +72,8 @@ public:
     }
     // Configure before guest boot so SYSCONF and the HCI pairing state agree.
     void EnableRemoteFixture();
+    // Mount and persist virtual NAND files (/title, /shared2, /tmp) under host_dir.
+    bool SetNandDirectory(const std::string& host_dir);
     void SetRemoteButtons(uint16_t buttons) { bt_hci_.SetRemoteButtons(buttons); }
     void SetRemotePointer(uint16_t center_x, uint16_t center_y, bool visible) {
         bt_hci_.SetRemotePointer(center_x, center_y, visible);
@@ -109,9 +113,23 @@ private:
         uint32_t mode = 0;
     };
 
+    struct NandFile {
+        std::vector<uint8_t> data;
+        uint32_t owner_id = 0x00010000u;
+        uint16_t group_id = 0x4531u;
+        uint8_t owner_perm = 3u;
+        uint8_t group_perm = 3u;
+        uint8_t other_perm = 1u;
+        uint8_t attr = 0u;
+    };
+
     FdSlot* GetSlot(int32_t fd) noexcept;
     const std::vector<uint8_t>* FindVirtualFile(const std::string& path) const noexcept;
+    NandFile* FindMutableNandFile(const std::string& path) noexcept;
     bool DirectoryExists(const std::string& path) const noexcept;
+    void SeedDefaultNandDirs();
+    bool SyncHostFile(const std::string& virtual_path, const NandFile& file) const;
+    bool RemoveHostPath(const std::string& virtual_path) const;
 
     bool ReadGuestBytes(uint32_t address, uint8_t* dst, size_t length) const noexcept;
     bool WriteGuestBytes(uint32_t address, const uint8_t* src, size_t length) const noexcept;
@@ -144,6 +162,9 @@ private:
     std::array<FdSlot, kMaxFds> fds_{};
     std::vector<uint8_t> sysconf_;
     std::vector<uint8_t> setting_txt_;
+    std::string nand_host_dir_;
+    std::set<std::string> nand_dirs_;
+    std::map<std::string, NandFile> nand_files_;
     bool stm_event_registered_ = false;
     bool remote_fixture_ = false;
     BtHciDevice bt_hci_{};

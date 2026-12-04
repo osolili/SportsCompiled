@@ -50,6 +50,10 @@ constexpr uint32_t kTitleSceneVtable = 0x803C2680u; // RSPE01 Rev 1
 constexpr uint32_t kSportsMenuVtable = 0x803C2DC8u;
 constexpr uint32_t kPlayerSelectVtable = 0x803C1FD8u;
 constexpr uint32_t kTennisSceneVtable = 0x803C3730u;
+constexpr uint32_t kBaseballSceneVtable = 0x803C4FD8u;
+constexpr uint32_t kBowlingSceneVtable = 0x803CA2E4u;
+constexpr uint32_t kGolfSceneVtable = 0x803C7718u;
+constexpr uint32_t kGolfCourseSelectVtable = 0x803C7F88u;
 constexpr uintptr_t kFlatBase = GuestFlat::kFixedFlatGuestBase;
 constexpr int kBoundary = 20;
 constexpr size_t kMem2Size = 0x04000000u;
@@ -100,7 +104,7 @@ bool g_read_title_music = false;
 enum class Checkpoint {
     None, Frame, TitleScene, TitleHandoff, AudioDma, TitleAudio, TitlePlayback,
     RemoteButtons, SportsMenu, PlayerSelect, TennisScene, TennisSwing, TennisMatch, TennisServe,
-    TennisPoint, TennisGame
+    TennisPoint, TennisGame, BaseballScene, BowlingScene, GolfScene
 };
 Checkpoint g_checkpoint = Checkpoint::None;
 uint32_t g_entered_title = 0;
@@ -130,6 +134,8 @@ uint32_t g_remote_release_frame = 0;
 uint32_t g_entered_sports_menu = 0;
 uint32_t g_entered_player_select = 0;
 uint32_t g_entered_tennis = 0;
+uint32_t g_entered_other_sport = 0;
+uint32_t g_entered_golf_course = 0;
 unsigned g_tennis_swing_frames = 0;
 bool g_tennis_serve_motion_sent = false;
 uint32_t g_tennis_serve_player = 0;
@@ -157,9 +163,16 @@ bool IsTennisCheckpoint() {
            IsTennisMatchCheckpoint();
 }
 
+bool IsSportSceneCheckpoint() {
+    return IsTennisCheckpoint() ||
+           g_checkpoint == Checkpoint::BaseballScene ||
+           g_checkpoint == Checkpoint::BowlingScene ||
+           g_checkpoint == Checkpoint::GolfScene;
+}
+
 bool IsMenuCheckpoint() {
     return g_checkpoint == Checkpoint::SportsMenu ||
-           g_checkpoint == Checkpoint::PlayerSelect || IsTennisCheckpoint();
+           g_checkpoint == Checkpoint::PlayerSelect || IsSportSceneCheckpoint();
 }
 
 bool IsRemoteCheckpoint() {
@@ -183,6 +196,7 @@ bool g_keyboard_tennis_play = false;
 bool g_keyboard_remote = false;
 bool g_dsu_remote = false;
 std::string g_dsu_endpoint = "127.0.0.1:26760";
+std::string g_nand_dir;
 sportscompiled::probe::DsuClient g_dsu_client;
 
 bool InteractiveRemoteEnabled() noexcept {
@@ -664,12 +678,24 @@ void WrapSceneEnter(CpuContext* ctx) {
                        (IsMenuCheckpoint() && g_remote_sample == RemoteSample::Done)) &&
                        HasSceneVtable(scene, kSportsMenuVtable);
     const bool player_select = (InteractiveRemoteEnabled() ||
-        ((g_checkpoint == Checkpoint::PlayerSelect || IsTennisCheckpoint()) &&
+        ((g_checkpoint == Checkpoint::PlayerSelect || IsSportSceneCheckpoint()) &&
          g_entered_sports_menu != 0)) &&
         HasSceneVtable(scene, kPlayerSelectVtable);
     const bool tennis = (InteractiveRemoteEnabled() ||
         (IsTennisCheckpoint() && g_entered_player_select != 0)) &&
         HasSceneVtable(scene, kTennisSceneVtable);
+    const bool baseball = (InteractiveRemoteEnabled() ||
+        (g_checkpoint == Checkpoint::BaseballScene && g_entered_player_select != 0)) &&
+        HasSceneVtable(scene, kBaseballSceneVtable);
+    const bool bowling = (InteractiveRemoteEnabled() ||
+        (g_checkpoint == Checkpoint::BowlingScene && g_entered_player_select != 0)) &&
+        HasSceneVtable(scene, kBowlingSceneVtable);
+    const bool golf_course = (InteractiveRemoteEnabled() ||
+        (g_checkpoint == Checkpoint::GolfScene && g_entered_player_select != 0)) &&
+        HasSceneVtable(scene, kGolfCourseSelectVtable);
+    const bool golf = (InteractiveRemoteEnabled() ||
+        (g_checkpoint == Checkpoint::GolfScene && g_entered_player_select != 0)) &&
+        HasSceneVtable(scene, kGolfSceneVtable);
     func_80185304(ctx);
     if (title) {
         g_entered_title = scene;
@@ -683,11 +709,28 @@ void WrapSceneEnter(CpuContext* ctx) {
         g_entered_player_select = scene;
         std::fputs("[probe] player select enter returned\n", stderr);
     }
-    if (tennis) {
-        g_entered_tennis = scene;
+    if (golf_course) {
+        g_entered_golf_course = scene;
         g_ios_kernel.SetRemoteButtons(0);
         g_ios_kernel.SetRemotePointer(0, 0, false);
-        std::fputs("[probe] tennis scene enter returned\n", stderr);
+        std::fputs("[probe] golf course select scene enter returned\n", stderr);
+    }
+    if (tennis || baseball || bowling || golf) {
+        if (tennis) {
+            g_entered_tennis = scene;
+        } else {
+            g_entered_other_sport = scene;
+        }
+        g_ios_kernel.SetRemoteButtons(0);
+        g_ios_kernel.SetRemotePointer(0, 0, false);
+        const char* name = tennis ? "tennis" :
+                           baseball ? "baseball" :
+                           bowling ? "bowling" : "golf";
+        std::fprintf(stderr, "[probe] %s scene enter returned\n", name);
+    } else if (g_entered_player_select != 0 && !title && !menu && !player_select &&
+               !golf_course && Memory::Contains(scene, 4)) {
+        std::fprintf(stderr, "[probe] scene 0x%08x (vtable 0x%08x) enter returned\n", scene,
+                     read_ram<uint32_t>(scene));
     }
 }
 
@@ -922,6 +965,8 @@ void WrapSceneDraw(CpuContext* ctx) {
                                HasSceneVtable(scene, kPlayerSelectVtable);
     const bool tennis = scene == g_entered_tennis &&
                         HasSceneVtable(scene, kTennisSceneVtable);
+    const bool golf_course = scene != 0 && scene == g_entered_golf_course;
+    const bool other_sport = scene != 0 && scene == g_entered_other_sport;
     const bool match_check = tennis && IsTennisMatchCheckpoint();
     const auto tennis_state = tennis ? ReadTennisState(scene) : TennisState{};
     const bool in_play = match_check && tennis_state.in_play;
@@ -932,7 +977,7 @@ void WrapSceneDraw(CpuContext* ctx) {
     if (g_keyboard_remote) {
         g_keyboard_tennis_play = tennis && tennis_state.in_play;
     }
-    if (g_render && (title || menu || player_select || tennis) && drew) {
+    if (g_render && (title || menu || player_select || tennis || other_sport) && drew) {
         using sportscompiled::probe::DrawnScene;
         const auto drawn = title ? DrawnScene::Title :
                            menu ? DrawnScene::SportsMenu :
@@ -941,20 +986,45 @@ void WrapSceneDraw(CpuContext* ctx) {
         sportscompiled::probe::MarkAuroraSceneDraw(drawn);
     }
 #endif
-    if (menu && (g_checkpoint == Checkpoint::PlayerSelect || IsTennisCheckpoint())) {
-        // Wait for the menu animation, move down and back to the first
-        // sport, then confirm. All input goes through the Wii Remote.
+    if (menu && (g_checkpoint == Checkpoint::PlayerSelect || IsSportSceneCheckpoint())) {
+        // Wait for the menu animation, step through the sport column cleanly, then confirm.
         static unsigned menu_frames = 0;
-        switch (++menu_frames) {
-        case 75: g_ios_kernel.SetRemoteButtons(kRemoteDown); break;
-        case 105: g_ios_kernel.SetRemoteButtons(kRemoteUp); break;
-        case 135: g_ios_kernel.SetRemoteButtons(kRemoteA); break;
-        case 84: case 114: case 150: g_ios_kernel.SetRemoteButtons(0); break;
-        default: break;
+        ++menu_frames;
+        if (g_checkpoint == Checkpoint::BaseballScene ||
+            g_checkpoint == Checkpoint::BowlingScene ||
+            g_checkpoint == Checkpoint::GolfScene) {
+            const unsigned downs = g_checkpoint == Checkpoint::BaseballScene ? 1u :
+                                   g_checkpoint == Checkpoint::BowlingScene ? 2u : 3u;
+            const unsigned step = (menu_frames >= 75u) ? (menu_frames - 75u) / 30u : downs;
+            const unsigned phase = (menu_frames >= 75u) ? (menu_frames - 75u) % 30u : 99u;
+            if (menu_frames >= 75u && step < downs) {
+                if (phase == 0u) g_ios_kernel.SetRemoteButtons(kRemoteDown);
+                if (phase == 9u) g_ios_kernel.SetRemoteButtons(0);
+            } else if (menu_frames == 75u + downs * 30u) {
+                g_ios_kernel.SetRemoteButtons(kRemoteA);
+            } else if (menu_frames == 90u + downs * 30u) {
+                g_ios_kernel.SetRemoteButtons(0);
+            }
+        } else {
+            switch (menu_frames) {
+            case 75: g_ios_kernel.SetRemoteButtons(kRemoteDown); break;
+            case 105: g_ios_kernel.SetRemoteButtons(kRemoteUp); break;
+            case 135: g_ios_kernel.SetRemoteButtons(kRemoteA); break;
+            case 84: case 114: case 150: g_ios_kernel.SetRemoteButtons(0); break;
+            default: break;
+            }
         }
     }
-    if (player_select && drew && IsTennisCheckpoint()) {
+    if (player_select && drew && IsSportSceneCheckpoint()) {
         DrivePlayerSelectToTennis(scene);
+    }
+    if (golf_course && drew && g_checkpoint == Checkpoint::GolfScene) {
+        static unsigned course_frames = 0;
+        switch (++course_frames) {
+        case 60: case 140: g_ios_kernel.SetRemoteButtons(kRemoteA); break;
+        case 75: case 155: g_ios_kernel.SetRemoteButtons(0); break;
+        default: break;
+        }
     }
 #ifdef SPORTS_ENABLE_AURORA
     const bool headless = !g_render;
@@ -1014,6 +1084,12 @@ void WrapSceneDraw(CpuContext* ctx) {
         }
         if (tennis && drew && g_checkpoint == Checkpoint::TennisScene) {
             std::fputs("[probe] tennis scene drew after scripted Wii Remote input\n", stderr);
+            std::_Exit(0);
+        }
+        if (other_sport && drew &&
+            (g_checkpoint == Checkpoint::BaseballScene || g_checkpoint == Checkpoint::BowlingScene ||
+             g_checkpoint == Checkpoint::GolfScene)) {
+            std::fputs("[probe] sport scene drew after scripted Wii Remote input\n", stderr);
             std::_Exit(0);
         }
     }
@@ -1128,11 +1204,18 @@ void OnAuroraRetrace(CpuContext* ctx) {
     if (presented && result.scene == DrawnScene::Tennis) {
         static unsigned tennis_presents = 0;
         if (tennis_presents == 0) {
-            std::fprintf(stderr, "[probe] presented tennis XFB 0x%08x (%u Aurora draw calls)\n",
-                         xfb, result.draw_calls);
+            const char* label = g_checkpoint == Checkpoint::BaseballScene ? "baseball" :
+                                g_checkpoint == Checkpoint::BowlingScene ? "bowling" :
+                                g_checkpoint == Checkpoint::GolfScene ? "golf" : "tennis";
+            std::fprintf(stderr, "[probe] presented %s XFB 0x%08x (%u Aurora draw calls)\n",
+                         label, xfb, result.draw_calls);
         }
         ++tennis_presents;
-        if (g_checkpoint == Checkpoint::TennisScene && tennis_presents >= 15) {
+        if ((g_checkpoint == Checkpoint::TennisScene ||
+             g_checkpoint == Checkpoint::BaseballScene ||
+             g_checkpoint == Checkpoint::BowlingScene ||
+             g_checkpoint == Checkpoint::GolfScene) &&
+            tennis_presents >= 15) {
             StopPresentation();
             std::_Exit(0);
         }
@@ -1306,6 +1389,10 @@ const TranslatedFunctionInfo* TranslatedFunctionRegistry::FindByAddressPtrSlow(u
     }
     if (hle == nullptr) {
         hle = sportscompiled::hle::ViHle::LookupHandler(address);
+    }
+    if (hle == nullptr && (address == 0x80269610u || address == 0x802DBC10u)) {
+        // Standalone trailing blr stubs swallowed by unsplit ogws symbols.
+        hle = +[](CpuContext*) {};
     }
     if (hle != nullptr) {
         static thread_local TranslatedFunctionInfo hle_entry{};
@@ -1674,6 +1761,17 @@ bool ReadExtractedDisc(uint64_t offset, std::span<uint8_t> out, void* user_data)
 int main(int argc, char** argv) {
     const bool mount_disc = argc >= 3 && std::string_view(argv[1]) == "--disc-dir";
     bool valid_options = argc == 1 || (argc == 3 && mount_disc);
+    auto parse_nand_flag = [&](int& i, std::string_view flag) -> bool {
+        if (flag == "--nand-dir" && g_nand_dir.empty() && i + 1 < argc && argv[i + 1][0] != '\0') {
+            g_nand_dir = argv[++i];
+            return true;
+        }
+        if (flag.rfind("--nand-dir=", 0) == 0 && g_nand_dir.empty() && flag.size() > 11u) {
+            g_nand_dir = std::string(flag.substr(11u));
+            return true;
+        }
+        return false;
+    };
     if (mount_disc && argc >= 4) {
         const std::string_view option = argv[3];
         valid_options = argc == 4;
@@ -1694,7 +1792,9 @@ int main(int argc, char** argv) {
         } else if (option == "--check-sports-menu" || option == "--check-player-select" ||
                    option == "--check-tennis-scene" || option == "--check-tennis-swing" ||
                    option == "--check-tennis-match" || option == "--check-tennis-serve" ||
-                   option == "--check-tennis-point" || option == "--check-tennis-game") {
+                   option == "--check-tennis-point" || option == "--check-tennis-game" ||
+                   option == "--check-baseball-scene" || option == "--check-bowling-scene" ||
+                   option == "--check-golf-scene") {
             g_checkpoint = option == "--check-sports-menu" ? Checkpoint::SportsMenu :
                            option == "--check-player-select" ? Checkpoint::PlayerSelect :
                            option == "--check-tennis-scene" ? Checkpoint::TennisScene :
@@ -1702,7 +1802,10 @@ int main(int argc, char** argv) {
                            option == "--check-tennis-match" ? Checkpoint::TennisMatch :
                            option == "--check-tennis-serve" ? Checkpoint::TennisServe :
                            option == "--check-tennis-point" ? Checkpoint::TennisPoint :
-                           Checkpoint::TennisGame;
+                           option == "--check-tennis-game" ? Checkpoint::TennisGame :
+                           option == "--check-baseball-scene" ? Checkpoint::BaseballScene :
+                           option == "--check-bowling-scene" ? Checkpoint::BowlingScene :
+                           Checkpoint::GolfScene;
 #ifdef SPORTS_ENABLE_AURORA
             valid_options = true;
             for (int i = 4; i < argc; ++i) {
@@ -1711,6 +1814,7 @@ int main(int argc, char** argv) {
                     g_render = true;
                 } else if (flag == "--audio" && !g_play_audio) {
                     g_play_audio = true;
+                } else if (parse_nand_flag(i, flag)) {
                 } else {
                     valid_options = false;
                     break;
@@ -1718,6 +1822,14 @@ int main(int argc, char** argv) {
             }
             if (g_play_audio && !g_render) {
                 valid_options = false;
+            }
+#else
+            valid_options = true;
+            for (int i = 4; i < argc; ++i) {
+                if (!parse_nand_flag(i, argv[i])) {
+                    valid_options = false;
+                    break;
+                }
             }
 #endif
 #ifdef SPORTS_ENABLE_AURORA
@@ -1746,6 +1858,7 @@ int main(int argc, char** argv) {
                     } else if (flag.rfind("--dsu=", 0) == 0 && !g_dsu_remote) {
                         g_dsu_remote = true;
                         g_dsu_endpoint = std::string(flag.substr(6));
+                    } else if (parse_nand_flag(i, flag)) {
                     } else {
                         valid_options = false;
                         break;
@@ -1762,8 +1875,9 @@ int main(int argc, char** argv) {
                      "|--check-title-audio WAV|--check-remote-buttons|--check-sports-menu"
                      "|--check-player-select|--check-tennis-scene|--check-tennis-swing"
                      "|--check-tennis-match|--check-tennis-serve|--check-tennis-point|--check-tennis-game"
+                     "|--check-baseball-scene|--check-bowling-scene|--check-golf-scene"
 #ifdef SPORTS_ENABLE_AURORA
-                     " [--render [--audio]]|--preview-title|--render [--audio] [--keyboard] [--dsu [HOST[:PORT]]]"
+                     " [--render [--audio]]|--preview-title|--render [--audio] [--keyboard] [--dsu [HOST[:PORT]]] [--nand-dir PATH]"
                      "|--check-title-handoff|--check-title-playback"
 #endif
                      "]]\n",
@@ -1794,6 +1908,13 @@ int main(int argc, char** argv) {
     }
     if (IsRemoteCheckpoint() || InteractiveRemoteEnabled()) {
         g_ios_kernel.EnableRemoteFixture();
+    }
+    if (!g_nand_dir.empty()) {
+        if (!g_ios_kernel.SetNandDirectory(g_nand_dir)) {
+            std::fprintf(stderr, "[probe] could not mount NAND directory '%s'\n", g_nand_dir.c_str());
+            return 2;
+        }
+        std::fprintf(stderr, "[probe] mounted persistent NAND at %s\n", g_nand_dir.c_str());
     }
     InitializeDataSections();
     sportscompiled::hw::SeedWiiBootState();

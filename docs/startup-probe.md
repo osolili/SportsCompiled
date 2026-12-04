@@ -100,8 +100,8 @@ controllers.
 
 ```sh
 build=work/rspe01_01/renderer-build
-"$build/startup-probe" --disc-dir work/rspe01_01/disc --render --keyboard
-"$build/startup-probe" --disc-dir work/rspe01_01/disc --render --audio --dsu 192.168.1.50:26760
+"$build/startup-probe" --disc-dir work/rspe01_01/disc --render --keyboard --nand-dir work/rspe01_01/nand
+"$build/startup-probe" --disc-dir work/rspe01_01/disc --render --audio --dsu 192.168.1.50:26760 --nand-dir work/rspe01_01/nand
 ```
 
 In the focused desktop window, Enter sends A+B, Z or left-click sends A, X
@@ -121,9 +121,10 @@ speaker output and physical LAN smartphone pairing have not yet been tested
 on hardware.
 
 On the first-run dialogs, choose **No** to creating a save and **Yes** to
-continuing without one. The scripted check below goes farther than the
-verified desktop path. The probe does not write a real Wii save or emulate
-a Nunchuk or physical Wii Remote pairing.
+continuing without one—or pass `--nand-dir PATH` (such as
+`work/rspe01_01/nand`) to persist `/title/00010000/52535045/data/`
+(`RPSports.dat` and `banner.bin`) across boots. The probe does not yet
+emulate a Nunchuk or multiple paired Wii Remotes.
 
 ## Play live title audio
 
@@ -250,6 +251,24 @@ results XFBs. Allow up to 240 seconds on software Vulkan. With
 `SDL_AUDIODRIVER=disk`, `--check-tennis-game --render --audio` also
 verifies continuous non-silent SDL audio streaming through the full match.
 
+## Check Baseball, Bowling, and Golf entry (`--all-functions`)
+
+```sh
+bash scripts/build_startup_probe.sh --all-functions --aurora-build work/rspe01_01/renderer-build
+timeout 45s work/rspe01_01/native-probe/startup-probe \
+  --disc-dir work/rspe01_01/disc --check-baseball-scene
+timeout 45s work/rspe01_01/native-probe/startup-probe \
+  --disc-dir work/rspe01_01/disc --check-bowling-scene
+timeout 45s work/rspe01_01/native-probe/startup-probe \
+  --disc-dir work/rspe01_01/disc --check-golf-scene
+```
+
+All three checks select the sport from the main menu, complete one-player
+setup, enter the target sport scene (passing Golf Course Select onto the
+tee box for Golf), and verify GX draws; append `--render` with the Aurora
+build to verify XFB presentation (`40` draw calls for Baseball transition,
+`1377` for Bowling, `1347` for Golf).
+
 ## What the regression check covers
 
 The no-disc `--check` passes only if the probe enters `__start` at
@@ -294,12 +313,9 @@ alongside the Python converter tests.
 
 ## Next runtime goals
 
-1. Link all `14,161` translated functions from the generated shards (moving
-   past the `6,638`-function `guest_functions.inc` allowlist) to unlock
-   Rematch, Baseball, Bowling, Golf, Boxing, Training, and Fitness.
-2. Build Aurora's SDL3 with PipeWire/PulseAudio support and make `--audio`
-   fall back cleanly instead of exiting when ALSA speaker output is down.
-3. Verify `--dsu` on a physical phone (`WiiMoteDSU`), add gyro-to-IR pointer
-   emulation + axis calibration options, and verify physical speaker audio.
-4. Persist virtual NAND save files to disk and add multi-remote (`2P-4P`) plus
-   Nunchuk extension HLE for Boxing and multiplayer.
+1. Add multi-slot Wii Remote pairing (`2P–4P`) and multi-phone `--dsu` slots
+   plus gyro-to-IR pointing and calibration flags for LAN TV play.
+2. Build Aurora's SDL3 with PipeWire/PulseAudio support so desktop speaker
+   output works alongside `--render --audio`.
+3. Verify real LAN phone play (`WiiMoteDSU` over `--dsu`) and port/benchmark
+   on Raspberry Pi 5 ARM64 Linux across Tennis, Bowling, Baseball, and Golf.

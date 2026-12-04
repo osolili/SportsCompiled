@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -532,12 +533,131 @@ void TestRemoteFixtureSysconf() {
     assert(read_be16(paired, 8 + default_count * 2) == entry + 10 + info.size());
 }
 
+void TestPersistentNandSavesAndFsOps() {
+    namespace fs = std::filesystem;
+    const fs::path temp_dir =
+        fs::temp_directory_path() / "sportscompiled_test_nand_fs";
+    std::error_code ec;
+    fs::remove_all(temp_dir, ec);
+
+    {
+        MockMemory mem;
+        IosKernel ios;
+        ios.SetGuestMemory(mem.Interface());
+        assert(ios.SetNandDirectory(temp_dir.string()));
+
+        // Helper for FSFileIoctl (0x4C bytes).
+        auto write_fs_req = [&](uint32_t addr, const char* vpath) {
+            for (uint32_t i = 0; i < 0x4Cu; ++i) mem.bytes[addr + i] = 0u;
+            mem.WriteBe32(addr + 0u, 0x00010000u);
+            mem.bytes[addr + 4u] = 0x52u;
+            mem.bytes[addr + 5u] = 0x53u;
+            mem.WriteString(addr + 6u, vpath);
+            mem.bytes[addr + 0x46u] = 3u;
+            mem.bytes[addr + 0x47u] = 3u;
+            mem.bytes[addr + 0x48u] = 1u;
+            mem.bytes[addr + 0x49u] = 0u;
+        };
+
+        const int32_t fs_fd = ios.OpenPath("/dev/fs", 0);
+        assert(fs_fd >= 0);
+
+        // Path traversal must fail.
+        write_fs_req(0x80600000u, "/title/../etc");
+        assert(ios.Ioctl(fs_fd, 9u, 0x80600000u, 0x4Cu, 0u, 0u).ios_return ==
+               IosKernel::kResultInvalid);
+
+        // Create save file under title data dir and write payload.
+        write_fs_req(0x80600000u, "/title/00010000/52535045/data/RPSports.dat");
+        assert(ios.Ioctl(fs_fd, 9u, 0x80600000u, 0x4Cu, 0u, 0u).ios_return ==
+               IosKernel::kResultOk);
+        assert(ios.Ioctl(fs_fd, 9u, 0x80600000u, 0x4Cu, 0u, 0u).ios_return ==
+               IosKernel::kResultExists);
+
+        const int32_t save_fd =
+            ios.OpenPath("/title/00010000/52535045/data/RPSports.dat", 3u);
+        assert(save_fd >= 0);
+        const char payload[] = "WIISPORTS-SAVE";
+        for (size_t i = 0; i < sizeof(payload); ++i) {
+            mem.bytes[0x80601000u + static_cast<uint32_t>(i)] = static_cast<uint8_t>(payload[i]);
+        }
+        assert(ios.Write(save_fd, 0x80601000u, sizeof(payload)) == sizeof(payload));
+        assert(ios.Seek(save_fd, 0, 0) == 0);
+        assert(ios.Read(save_fd, 0x80602000u, sizeof(payload)) == sizeof(payload));
+        for (size_t i = 0; i < sizeof(payload); ++i) {
+            assert(mem.At(0x80602000u + static_cast<uint32_t>(i)) ==
+                   static_cast<uint8_t>(payload[i]));
+        }
+        assert(ios.Close(save_fd) == IosKernel::kResultOk);
+
+        // ReadDir should report RPSports.dat.
+        constexpr uint32_t vec = 0x80603000u;
+        constexpr uint32_t dir_str = 0x80603100u;
+        constexpr uint32_t max_cnt = 0x80603200u;
+        constexpr uint32_t names = 0x80603300u;
+        mem.WriteString(dir_str, "/title/00010000/52535045/data");
+        mem.WriteBe32(max_cnt, 4u);
+        mem.WriteBe32(vec + 0u, dir_str);
+        mem.WriteBe32(vec + 4u, 64u);
+        mem.WriteBe32(vec + 8u, max_cnt);
+        mem.WriteBe32(vec + 12u, 4u);
+        mem.WriteBe32(vec + 16u, names);
+        mem.WriteBe32(vec + 20u, 4u * 13u);
+        mem.WriteBe32(vec + 24u, max_cnt);
+        mem.WriteBe32(vec + 28u, 4u);
+        assert(ios.Ioctlv(fs_fd, 4u, 2u, 2u, vec).ios_return == IosKernel::kResultOk);
+        assert(mem.ReadBe32(max_cnt) == 1u);
+        std::string child;
+        for (uint32_t i = 0; i < 13u; ++i) {
+            const char c = static_cast<char>(mem.At(names + i));
+            if (c == '\0') break;
+            child.push_back(c);
+        }
+        assert(child == "RPSports.dat");
+
+        // Rename, then verify usage counts the renamed save.
+        mem.WriteString(0x80604000u, "/title/00010000/52535045/data/RPSports.dat");
+        mem.WriteString(0x80604040u, "/title/00010000/52535045/data/RPSports.bak");
+        assert(ios.Ioctl(fs_fd, 8u, 0x80604000u, 128u, 0u, 0u).ios_return ==
+               IosKernel::kResultOk);
+        assert(ios.OpenPath("/title/00010000/52535045/data/RPSports.dat", 1u) ==
+               IosKernel::kResultNoExistsInternal);
+    }
+
+    // Re-open in a fresh IosKernel instance pointing to temp_dir and verify persistence.
+    {
+        MockMemory mem;
+        IosKernel ios;
+        ios.SetGuestMemory(mem.Interface());
+        assert(ios.SetNandDirectory(temp_dir.string()));
+        const int32_t bak_fd =
+            ios.OpenPath("/title/00010000/52535045/data/RPSports.bak", 1u);
+        assert(bak_fd >= 0);
+        const char expected[] = "WIISPORTS-SAVE";
+        assert(ios.Read(bak_fd, 0x80605000u, sizeof(expected)) == sizeof(expected));
+        for (size_t i = 0; i < sizeof(expected); ++i) {
+            assert(mem.At(0x80605000u + static_cast<uint32_t>(i)) ==
+                   static_cast<uint8_t>(expected[i]));
+        }
+        assert(ios.Close(bak_fd) == IosKernel::kResultOk);
+
+        const int32_t fs_fd = ios.OpenPath("/dev/fs", 0);
+        mem.WriteString(0x80606000u, "/title/00010000/52535045/data/RPSports.bak");
+        assert(ios.Ioctl(fs_fd, 7u, 0x80606000u, 64u, 0u, 0u).ios_return ==
+               IosKernel::kResultOk);
+        assert(ios.OpenPath("/title/00010000/52535045/data/RPSports.bak", 1u) ==
+               IosKernel::kResultNoExistsInternal);
+    }
+    fs::remove_all(temp_dir, ec);
+}
+
 } // namespace
 
 int main() {
     TestStmEventHoldAndDevices();
     TestVirtualSysconfSettingTxtAndPlayRecord();
     TestVirtualNandUsage();
+    TestPersistentNandSavesAndFsOps();
     TestRemoteFixtureSysconf();
     TestEsAndDiDevices();
     TestBluetoothOh1HciDevice();
