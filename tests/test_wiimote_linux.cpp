@@ -80,6 +80,17 @@ int TestHidReportParsing() {
     return 0;
 }
 
+int TestFailedSetupClosesDevice() {
+    WiimoteClient client;
+    CHECK(!client.Open("/dev/full", 1));
+    CHECK(!client.IsConnected());
+    CHECK(client.DevicePath().empty());
+    CHECK(client.PeerDescription().empty());
+    CHECK(client.Open("/dev/null", 1));
+    CHECK(client.IsConnected());
+    return 0;
+}
+
 int TestInitSequence() {
     const auto hid = BuildWiimoteInitSequence(1u, false);
     CHECK(hid.size() == 10u);
@@ -99,6 +110,7 @@ int TestInitSequence() {
 int main() {
     if (TestSpecAndUeventParsing() != 0) return 1;
     if (TestHidReportParsing() != 0) return 1;
+    if (TestFailedSetupClosesDevice() != 0) return 1;
     if (TestInitSequence() != 0) return 1;
     return 0;
 }

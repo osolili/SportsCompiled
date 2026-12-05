@@ -92,9 +92,8 @@ The strict entry-point-only pass emitted **2,224** functions. Using 14,121
 `.init`/`.text` function addresses from `ogws`, excluding a padding symbol,
 the strict mapped pass emitted **14,161** functions. The translator reported
 2,229 reached in the initial walk and 11,932 seeded speculatively. The
-translation-only build graph grouped them into **72** shards. A small subset
-has been compiled and run in the [native startup probe](startup-probe.md);
-the full graph has not been built. The counts don't prove complete call
+translation-only build graph grouped them into **72** shards. The [native startup probe](startup-probe.md) builds a subset by default. Its
+`--all-functions` build links all 72 shards for the multi-sport checks. The counts don't prove complete call
 coverage or a working game. Generated C++ and the data initializer stay local.
 
 Run `python3 -m unittest discover -s tests` for the converter tests, which

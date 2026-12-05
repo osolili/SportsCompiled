@@ -60,14 +60,6 @@ void UnpackBasicIrPair(std::span<const uint8_t> five_bytes, uint8_t* dst6) noexc
     }
 }
 
-bool WriteAllNonBlock(int fd, std::span<const uint8_t> bytes) noexcept {
-    if (fd < 0 || bytes.empty()) {
-        return false;
-    }
-    const ssize_t wrote = ::write(fd, bytes.data(), bytes.size());
-    return wrote == static_cast<ssize_t>(bytes.size());
-}
-
 int ConnectL2capChannel(const std::array<uint8_t, 6>& bdaddr_le, uint16_t psm) noexcept {
     const int fd = ::socket(kAfBluetooth, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC,
                             kBtProtoL2cap);
@@ -281,6 +273,7 @@ void WiimoteClient::Close() noexcept {
         ctrl_fd_ = -1;
     }
     active_target_.clear();
+    desc_.clear();
     has_last_state_ = false;
 }
 
@@ -291,7 +284,19 @@ bool WiimoteClient::SendInitSequence(bool l2cap_prefix) noexcept {
     }
     const auto cmds = BuildWiimoteInitSequence(player_slot_, l2cap_prefix);
     for (size_t i = 0; i < cmds.size(); ++i) {
-        if (!WriteAllNonBlock(fd, cmds[i])) {
+        const auto& cmd = cmds[i];
+        ssize_t written;
+        do {
+            written = l2cap_prefix ? ::send(fd, cmd.data(), cmd.size(), MSG_NOSIGNAL) :
+                                     ::write(fd, cmd.data(), cmd.size());
+        } while (written < 0 && errno == EINTR);
+        if (written != static_cast<ssize_t>(cmd.size())) {
+            std::fprintf(stderr, "[wiimote] player %u on %s: setup command %zu/%zu "
+                         "(report 0x%02x) failed: %s\n",
+                         static_cast<unsigned>(player_slot_) + 1u, active_target_.c_str(),
+                         i + 1, cmds.size(), static_cast<unsigned>(cmd[l2cap_prefix ? 1 : 0]),
+                         written < 0 ? std::strerror(errno) : "incomplete report write");
+            Close();
             return false;
         }
         // Small gap between IR camera register writes matches Wii WPAD timing.
@@ -317,8 +322,7 @@ bool WiimoteClient::OpenHidrawPath(const std::string& path) {
     hidraw_fd_ = fd;
     active_target_ = path;
     desc_ = path;
-    (void)SendInitSequence(false);
-    return true;
+    return SendInitSequence(false);
 }
 
 bool WiimoteClient::OpenAutoHidraw(const std::vector<std::string>& claimed_paths) {
@@ -366,8 +370,7 @@ bool WiimoteClient::OpenBluezL2cap(const std::string& mac) {
     intr_fd_ = intr;
     active_target_ = mac;
     desc_ = "L2CAP " + mac;
-    (void)SendInitSequence(true);
-    return true;
+    return SendInitSequence(true);
 }
 
 bool WiimoteClient::Open(std::string_view spec, uint8_t player_slot,

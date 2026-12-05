@@ -1,5 +1,18 @@
 # Status
 
+## 2026-12-05
+
+The [Bowling roll check](docs/startup-probe.md#check-a-bowling-roll) now plays
+the first delivery through to scoring with a scripted Wii Remote. The retail
+scorecard recorded nine and six pins in two headless runs and seven pins in
+the Aurora run. Aurora also presented the lane after scoring. A separate
+gutter-ball run confirmed that the check fails when all ten pins stay up.
+
+The Linux Wii Remote backend now closes the connection if a setup write
+fails and identifies the player, device, and report in the error message.
+A simulated device write failure exercised the normal launcher path.
+Physical pairing still needs a hardware test.
+
 ## 2026-12-04
 
 [BtHciDevice](runtime/hle/bt_hci_device.h) and [IosKernel](runtime/hle/ios_kernel.h)

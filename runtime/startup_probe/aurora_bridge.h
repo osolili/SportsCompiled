@@ -11,7 +11,7 @@ void StopAurora();
 // Receives complete guest GX packets, with CALL_DL already expanded.
 void SubmitAuroraPacket(std::span<const uint8_t> packet, void* gx);
 void SetAuroraTextureCopyDestination(uint32_t width, uint32_t height, uint32_t format, bool mipmap);
-enum class DrawnScene { None, Title, SportsMenu, PlayerSelect, Tennis, TennisMatch };
+enum class DrawnScene { None, Title, SportsMenu, PlayerSelect, Tennis, TennisMatch, BowlingRoll };
 void MarkAuroraSceneDraw(DrawnScene scene);
 
 struct Presentation {

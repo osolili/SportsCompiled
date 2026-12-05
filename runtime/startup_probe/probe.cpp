@@ -107,7 +107,7 @@ bool g_read_title_music = false;
 enum class Checkpoint {
     None, Frame, TitleScene, TitleHandoff, AudioDma, TitleAudio, TitlePlayback,
     RemoteButtons, SportsMenu, PlayerSelect, TennisScene, TennisSwing, TennisMatch, TennisServe,
-    TennisPoint, TennisGame, BaseballScene, BowlingScene, GolfScene
+    TennisPoint, TennisGame, BaseballScene, BowlingScene, BowlingRoll, GolfScene
 };
 Checkpoint g_checkpoint = Checkpoint::None;
 uint32_t g_entered_title = 0;
@@ -166,10 +166,14 @@ bool IsTennisCheckpoint() {
            IsTennisMatchCheckpoint();
 }
 
+bool IsBowlingCheckpoint() {
+    return g_checkpoint == Checkpoint::BowlingScene || g_checkpoint == Checkpoint::BowlingRoll;
+}
+
 bool IsSportSceneCheckpoint() {
     return IsTennisCheckpoint() ||
            g_checkpoint == Checkpoint::BaseballScene ||
-           g_checkpoint == Checkpoint::BowlingScene ||
+           IsBowlingCheckpoint() ||
            g_checkpoint == Checkpoint::GolfScene;
 }
 
@@ -699,7 +703,7 @@ void WrapSceneEnter(CpuContext* ctx) {
         (g_checkpoint == Checkpoint::BaseballScene && g_entered_player_select != 0)) &&
         HasSceneVtable(scene, kBaseballSceneVtable);
     const bool bowling = (InteractiveRemoteEnabled() ||
-        (g_checkpoint == Checkpoint::BowlingScene && g_entered_player_select != 0)) &&
+        (IsBowlingCheckpoint() && g_entered_player_select != 0)) &&
         HasSceneVtable(scene, kBowlingSceneVtable);
     const bool golf_course = (InteractiveRemoteEnabled() ||
         (g_checkpoint == Checkpoint::GolfScene && g_entered_player_select != 0)) &&
@@ -967,6 +971,73 @@ void WrapTennisContact(CpuContext* ctx) {
     }
 }
 
+// RSPE01 Rev 1. The scorekeeper stores the first player's first roll at
+// +0x74 (standing-pin mask), +0x84 (rack size), and +0xB0 (roll recorded).
+// Drive only remote input. The retail game owns the ball and scorecard.
+bool DriveBowlingRoll(uint32_t scene) {
+    constexpr unsigned kApproachPhase = 2, kResultPhase = 4;
+    static unsigned frames = 0;
+    static unsigned previous_phase = ~0u;
+    static unsigned phase_frames = 0;
+    static bool released = false;
+    static bool saw_empty_score = false;
+    static bool scored = false;
+    if (++frames > 1500) {
+        std::fprintf(stderr, "[probe] Bowling first roll timed out (phase %u, B released %u)\n",
+                     previous_phase, static_cast<unsigned>(released));
+        std::_Exit(1);
+    }
+    if (!Memory::Contains(scene, 0xB8)) return false;
+    const auto game = read_ram<uint32_t>(scene + 0xB4);
+    if (game == 0 || !Memory::Contains(game, 0x40)) return false;
+    const auto phase = read_ram<uint32_t>(game + 0x3C);
+    if (phase != previous_phase) {
+        previous_phase = phase;
+        phase_frames = 0;
+    }
+    ++phase_frames;
+
+    const auto scorecard = read_ram<uint32_t>(game + 0x14);
+    if (scorecard != 0 && Memory::Contains(scorecard, 0xB1)) {
+        const auto recorded = read_ram<uint8_t>(scorecard + 0xB0);
+        if (phase == kApproachPhase && recorded == 0) saw_empty_score = true;
+        if (!scored && released && saw_empty_score && phase == kResultPhase && recorded == 1 &&
+            read_ram<uint32_t>(scorecard + 0x84) == 10) {
+            const auto standing = read_ram<uint32_t>(scorecard + 0x74) & 0x3FFu;
+            const int pins_down = 10 - std::popcount(standing);
+            if (pins_down == 0) {
+                std::fputs("[probe] Bowling recorded the roll, but all ten pins are still standing\n", stderr);
+                std::_Exit(1);
+            }
+            std::fprintf(stderr, "[probe] Bowling scored the first roll: %d pins down\n", pins_down);
+            scored = true;
+        }
+    }
+
+    using namespace sportscompiled::probe;
+    uint16_t buttons = 0;
+    auto accel = kRestAccel;
+    if (phase <= 1 && phase_frames % 60 < 12) {
+        // Confirm the remote strap prompt with A+B, then the player card with A.
+        buttons = (phase == 0 || (phase_frames / 60) % 2 == 0) ? kRemoteAAndB : kRemoteA;
+    }
+    if (phase == kApproachPhase) {
+        constexpr unsigned kHoldB = 60, kSwing = 68, kReleaseB = 150;
+        if (phase_frames >= kHoldB && phase_frames < kReleaseB) buttons = 0x0400;
+        if (phase_frames == kReleaseB) released = true;
+        if (phase_frames >= kSwing && phase_frames <= kReleaseB + 15) {
+            // Keep a lateral tilt while sweeping the Y/Z axes through the release.
+            constexpr RemoteAccel sweep[] = {
+                {0x60, 0xC0, 0x60}, {0x60, 0xA0, 0x40}, {0x60, 0x60, 0x60}, {0x60, 0x40, 0x80},
+                {0x60, 0x40, 0xC0}, {0x60, 0x60, 0xF0}, {0x60, 0x90, 0xE0}, {0x60, 0xB0, 0xA0}};
+            accel = sweep[((phase_frames - kSwing) / 4) % std::size(sweep)];
+        }
+    }
+    g_ios_kernel.SetRemoteButtons(buttons);
+    g_ios_kernel.SetRemoteAccel(accel[0], accel[1], accel[2]);
+    return scored;
+}
+
 void WrapSceneDraw(CpuContext* ctx) {
     const uint32_t scene = ctx->gpr[3];
     const bool title = scene == g_entered_title && HasSceneVtable(scene, kTitleSceneVtable);
@@ -981,6 +1052,8 @@ void WrapSceneDraw(CpuContext* ctx) {
     const bool match_check = tennis && IsTennisMatchCheckpoint();
     const auto tennis_state = tennis ? ReadTennisState(scene) : TennisState{};
     const bool in_play = match_check && tennis_state.in_play;
+    const bool bowling_scored = other_sport && g_checkpoint == Checkpoint::BowlingRoll &&
+                                DriveBowlingRoll(scene);
     const size_t initial_draws = g_gx.DrawCount();
     func_80185048(ctx);
     const bool drew = g_gx.DrawCount() != initial_draws;
@@ -993,6 +1066,7 @@ void WrapSceneDraw(CpuContext* ctx) {
         const auto drawn = title ? DrawnScene::Title :
                            menu ? DrawnScene::SportsMenu :
                            player_select ? DrawnScene::PlayerSelect :
+                           bowling_scored ? DrawnScene::BowlingRoll :
                            in_play ? DrawnScene::TennisMatch : DrawnScene::Tennis;
         sportscompiled::probe::MarkAuroraSceneDraw(drawn);
     }
@@ -1002,10 +1076,10 @@ void WrapSceneDraw(CpuContext* ctx) {
         static unsigned menu_frames = 0;
         ++menu_frames;
         if (g_checkpoint == Checkpoint::BaseballScene ||
-            g_checkpoint == Checkpoint::BowlingScene ||
+            IsBowlingCheckpoint() ||
             g_checkpoint == Checkpoint::GolfScene) {
             const unsigned downs = g_checkpoint == Checkpoint::BaseballScene ? 1u :
-                                   g_checkpoint == Checkpoint::BowlingScene ? 2u : 3u;
+                                   IsBowlingCheckpoint() ? 2u : 3u;
             const unsigned step = (menu_frames >= 75u) ? (menu_frames - 75u) / 30u : downs;
             const unsigned phase = (menu_frames >= 75u) ? (menu_frames - 75u) % 30u : 99u;
             if (menu_frames >= 75u && step < downs) {
@@ -1085,6 +1159,7 @@ void WrapSceneDraw(CpuContext* ctx) {
         }
     }
     if (headless) {
+        if (bowling_scored && drew) std::_Exit(0);
         if (menu && g_checkpoint == Checkpoint::SportsMenu) {
             std::fputs("[probe] sports menu draw returned after scripted Wii Remote input\n", stderr);
             std::_Exit(0);
@@ -1274,11 +1349,17 @@ void OnAuroraRetrace(CpuContext* ctx) {
             std::_Exit(0);
         }
     }
+    if (presented && result.scene == DrawnScene::BowlingRoll) {
+        std::fprintf(stderr, "[probe] presented Bowling after the first roll (%u Aurora draw calls)\n",
+                     result.draw_calls);
+        StopPresentation();
+        std::_Exit(0);
+    }
     if (presented && result.scene == DrawnScene::Tennis) {
         static unsigned tennis_presents = 0;
         if (tennis_presents == 0) {
             const char* label = g_checkpoint == Checkpoint::BaseballScene ? "baseball" :
-                                g_checkpoint == Checkpoint::BowlingScene ? "bowling" :
+                                IsBowlingCheckpoint() ? "bowling" :
                                 g_checkpoint == Checkpoint::GolfScene ? "golf" : "tennis";
             std::fprintf(stderr, "[probe] presented %s XFB 0x%08x (%u Aurora draw calls)\n",
                          label, xfb, result.draw_calls);
@@ -1867,7 +1948,7 @@ int main(int argc, char** argv) {
                    option == "--check-tennis-match" || option == "--check-tennis-serve" ||
                    option == "--check-tennis-point" || option == "--check-tennis-game" ||
                    option == "--check-baseball-scene" || option == "--check-bowling-scene" ||
-                   option == "--check-golf-scene") {
+                   option == "--check-bowling-roll" || option == "--check-golf-scene") {
             g_checkpoint = option == "--check-sports-menu" ? Checkpoint::SportsMenu :
                            option == "--check-player-select" ? Checkpoint::PlayerSelect :
                            option == "--check-tennis-scene" ? Checkpoint::TennisScene :
@@ -1878,6 +1959,7 @@ int main(int argc, char** argv) {
                            option == "--check-tennis-game" ? Checkpoint::TennisGame :
                            option == "--check-baseball-scene" ? Checkpoint::BaseballScene :
                            option == "--check-bowling-scene" ? Checkpoint::BowlingScene :
+                           option == "--check-bowling-roll" ? Checkpoint::BowlingRoll :
                            Checkpoint::GolfScene;
 #ifdef SPORTS_ENABLE_AURORA
             valid_options = true;
@@ -1966,7 +2048,7 @@ int main(int argc, char** argv) {
                      "|--check-title-audio WAV|--check-remote-buttons|--check-sports-menu"
                      "|--check-player-select|--check-tennis-scene|--check-tennis-swing"
                      "|--check-tennis-match|--check-tennis-serve|--check-tennis-point|--check-tennis-game"
-                     "|--check-baseball-scene|--check-bowling-scene|--check-golf-scene"
+                     "|--check-baseball-scene|--check-bowling-scene|--check-bowling-roll|--check-golf-scene"
 #ifdef SPORTS_ENABLE_AURORA
                      " [--render [--audio]]|--preview-title|--render [--audio] [--keyboard] [--wiimote [auto|/dev/hidrawX|MAC]]... [--dsu [HOST[:PORT][/SLOT]]]... [--dsu-gyro] [--nand-dir PATH]"
                      "|--check-title-handoff|--check-title-playback"

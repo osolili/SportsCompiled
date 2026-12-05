@@ -114,9 +114,10 @@ With repeatable `--wiimote [SPEC]` (defaults to `auto`, up to 4 remotes; support
 Bluetooth MAC `AA:BB:CC:DD:EE:FF` for direct BlueZ L2CAP in Sync / `1+2` mode),
 the probe streams `100 Hz` buttons, 8-bit XYZ accelerometer bytes, and Extended
 12-byte sensor-bar IR blobs directly into `BtHciDevice`. Physical Wii Remote
-hardware pairing remains to be tested on hardware; `test_wiimote_linux` and
-`test_bt_remote_fixture` verify report decoding, init sequences, and `100 Hz`
-queueing.
+pairing still needs a hardware test. If a setup write fails, the probe reports
+the player, target, and failed report. Auto discovery retries on its next scan.
+`test_wiimote_linux` and `test_bt_remote_fixture` cover report decoding, setup
+write failures, and `100 Hz` queueing.
 
 In the focused desktop window (`--keyboard`), Enter sends A+B, Z or left-click
 sends A, X sends B, and the arrows send the Wii Remote D-pad. The mouse emulates
@@ -270,20 +271,37 @@ verifies continuous non-silent SDL audio streaming through the full match.
 ## Check Baseball, Bowling, and Golf entry (`--all-functions`)
 
 ```sh
-bash scripts/build_startup_probe.sh --all-functions --aurora-build work/rspe01_01/renderer-build
-timeout 45s work/rspe01_01/native-probe/startup-probe \
-  --disc-dir work/rspe01_01/disc --check-baseball-scene
-timeout 45s work/rspe01_01/native-probe/startup-probe \
-  --disc-dir work/rspe01_01/disc --check-bowling-scene
-timeout 45s work/rspe01_01/native-probe/startup-probe \
-  --disc-dir work/rspe01_01/disc --check-golf-scene
+bash scripts/build_startup_probe.sh --all-functions
+probe=work/rspe01_01/native-probe/startup-probe
+disc=work/rspe01_01/disc
+timeout 45s "$probe" --disc-dir "$disc" --check-baseball-scene
+timeout 45s "$probe" --disc-dir "$disc" --check-bowling-scene
+timeout 45s "$probe" --disc-dir "$disc" --check-golf-scene
 ```
 
-All three checks select the sport from the main menu, complete one-player
-setup, enter the target sport scene (passing Golf Course Select onto the
-tee box for Golf), and verify GX draws; append `--render` with the Aurora
-build to verify XFB presentation (`40` draw calls for Baseball transition,
-`1377` for Bowling, `1347` for Golf).
+The scene checks select the sport, complete one-player setup and verify GX draws.
+Golf continues through Course Select to the tee.
+
+## Check a Bowling roll
+
+The headless check uses the all-functions build and a local disc extract.
+
+```sh
+timeout 90s work/rspe01_01/native-probe/startup-probe \
+  --disc-dir work/rspe01_01/disc --check-bowling-roll
+```
+
+The check holds B, swings, and releases B through the emulated Wii Remote. It reads
+player one’s first roll from the retail scorecard and requires at least one pin down.
+
+With a configured Aurora build, run the same check with presentation enabled.
+It exits after Aurora presents a Bowling frame following the score.
+
+```sh
+bash scripts/build_startup_probe.sh --all-functions --aurora-build work/rspe01_01/renderer-build
+work/rspe01_01/renderer-build/startup-probe --disc-dir work/rspe01_01/disc \
+  --check-bowling-roll --render
+```
 
 ## What the regression check covers
 
@@ -327,11 +345,4 @@ fails the relevant check.
 Run `python3 -m unittest discover -s tests` to run the C++ hardware unit tests
 alongside the Python converter tests.
 
-## Next runtime goals
-
-1. Add multi-slot Wii Remote pairing (`2P–4P`) and multi-phone `--dsu` slots
-   plus gyro-to-IR pointing and calibration flags for LAN TV play.
-2. Build Aurora's SDL3 with PipeWire/PulseAudio support so desktop speaker
-   output works alongside `--render --audio`.
-3. Verify real LAN phone play (`WiiMoteDSU` over `--dsu`) and port/benchmark
-   on Raspberry Pi 5 ARM64 Linux across Tennis, Bowling, Baseball, and Golf.
+See the [current milestones](../STATUS.md#next-goals) for hardware validation and platform work.
