@@ -95,6 +95,7 @@ void BtHciDevice::SetRemotePointer(size_t slot, uint16_t center_x, uint16_t cent
     }
     auto& remote = remotes_[slot];
     remote.pointer = {};
+    remote.use_raw_ir = false;
     if (visible && center_x < kIrSensorWidth && center_y < kIrSensorHeight) {
         // WPAD rejects raw X=1023 or Y=0, even when the dot has a valid size.
         remote.pointer = {
@@ -104,6 +105,41 @@ void BtHciDevice::SetRemotePointer(size_t slot, uint16_t center_x, uint16_t cent
     if (remote.report_mode == kIrReportMode) {
         remote.report_requested = true;
     }
+}
+
+void BtHciDevice::SetRemoteRawIr(size_t slot, std::span<const uint8_t> raw_ir12) {
+    if (!remote_enabled_ || slot >= remote_count_ || raw_ir12.size() != 12u) {
+        return;
+    }
+    auto& remote = remotes_[slot];
+    std::copy_n(raw_ir12.data(), 12u, remote.raw_ir.begin());
+    remote.use_raw_ir = true;
+    if (remote.report_mode == kIrReportMode) {
+        remote.report_requested = true;
+    }
+}
+
+void BtHciDevice::PushRemoteInputSample(size_t slot, uint16_t buttons, std::array<uint8_t, 3> accel,
+                                        std::span<const uint8_t> raw_ir12) {
+    if (!remote_enabled_ || slot >= remote_count_) {
+        return;
+    }
+    auto& remote = remotes_[slot];
+    RemoteInputSample sample;
+    sample.buttons = buttons & kCoreButtons;
+    sample.accel = accel;
+    if (raw_ir12.size() == 12u) {
+        std::copy_n(raw_ir12.data(), 12u, sample.raw_ir.begin());
+        sample.has_raw_ir = true;
+        remote.raw_ir = sample.raw_ir;
+        remote.use_raw_ir = true;
+    }
+    remote.buttons = sample.buttons;
+    remote.accel = sample.accel;
+    if (remote.pending_samples.size() >= 8u) {
+        remote.pending_samples.pop_front();
+    }
+    remote.pending_samples.push_back(sample);
 }
 
 void BtHciDevice::SetRemoteAccel(size_t slot, uint8_t x, uint8_t y, uint8_t z) {
@@ -122,10 +158,13 @@ void BtHciDevice::ResetRemoteLink(RemoteState& remote) {
         channel = {channel.psm, channel.cid};
     }
     remote.l2cap_frame.clear();
+    remote.pending_samples.clear();
     remote.read_address = 0u;
     remote.read_remaining = 0u;
     remote.buttons = 0u;
     remote.pointer = {};
+    remote.raw_ir.fill(0xFFu);
+    remote.use_raw_ir = false;
     remote.accel = kNominalAccel;
     remote.completed_packets = 0u;
     remote.next_signal = 0u;
@@ -549,23 +588,50 @@ void BtHciDevice::PumpRemoteReports(RemoteState& remote) {
         remote.read_address += chunk;
         remote.read_remaining -= chunk;
     }
+    while (!remote.pending_samples.empty() && acl_in_.size() < kAclBufferCount) {
+        const auto& sample = remote.pending_samples.front();
+        const uint16_t saved_buttons = remote.buttons;
+        remote.buttons = sample.buttons;
+        std::array<uint8_t, 15> data{};
+        std::copy(sample.accel.begin(), sample.accel.end(), data.begin());
+        if (remote.report_mode == kIrReportMode && (remote.status_flags & kIrEnabled) != 0u &&
+            sample.has_raw_ir) {
+            std::copy(sample.raw_ir.begin(), sample.raw_ir.end(), data.begin() + 3);
+        } else {
+            std::fill(data.begin() + 3, data.end(), 0xFFu);
+        }
+        const size_t size = remote.report_mode == kIrReportMode ? data.size() :
+                            remote.report_mode == kAccelReportMode ? 3u : 0u;
+        const bool sent =
+            size == 0u ? SendRemoteReport(remote, remote.report_mode, {}) :
+                         SendRemoteReport(remote, remote.report_mode, std::span{data}.first(size));
+        remote.buttons = saved_buttons;
+        if (!sent) {
+            break;
+        }
+        remote.pending_samples.pop_front();
+        remote.report_requested = false;
+    }
     if (remote.report_requested && acl_in_.size() < kAclBufferCount) {
         std::array<uint8_t, 15> data{};
         std::copy(remote.accel.begin(), remote.accel.end(), data.begin());
         std::fill(data.begin() + 3, data.end(), 0xFFu);
         const auto& pointer = remote.pointer;
-        if (remote.report_mode == kIrReportMode && pointer.visible &&
-            (remote.status_flags & kIrEnabled) != 0u) {
-            constexpr uint8_t kDotSize = 4u;
-            const auto write_dot = [&](size_t offset, uint16_t x) {
-                // Extended IR: X and Y low bytes, then YYXXSSSS.
-                data[offset] = static_cast<uint8_t>(x);
-                data[offset + 1u] = static_cast<uint8_t>(pointer.y);
-                data[offset + 2u] = static_cast<uint8_t>(
-                    ((pointer.y >> 2u) & 0xC0u) | ((x >> 4u) & 0x30u) | kDotSize);
-            };
-            write_dot(3u, pointer.x - kIrHalfSpacing);
-            write_dot(6u, pointer.x + kIrHalfSpacing);
+        if (remote.report_mode == kIrReportMode && (remote.status_flags & kIrEnabled) != 0u) {
+            if (remote.use_raw_ir) {
+                std::copy(remote.raw_ir.begin(), remote.raw_ir.end(), data.begin() + 3);
+            } else if (pointer.visible) {
+                constexpr uint8_t kDotSize = 4u;
+                const auto write_dot = [&](size_t offset, uint16_t x) {
+                    // Extended IR: X and Y low bytes, then YYXXSSSS.
+                    data[offset] = static_cast<uint8_t>(x);
+                    data[offset + 1u] = static_cast<uint8_t>(pointer.y);
+                    data[offset + 2u] = static_cast<uint8_t>(
+                        ((pointer.y >> 2u) & 0xC0u) | ((x >> 4u) & 0x30u) | kDotSize);
+                };
+                write_dot(3u, pointer.x - kIrHalfSpacing);
+                write_dot(6u, pointer.x + kIrHalfSpacing);
+            }
         }
         const size_t size = remote.report_mode == kIrReportMode ? data.size() :
                             remote.report_mode == kAccelReportMode ? 3u : 0u;

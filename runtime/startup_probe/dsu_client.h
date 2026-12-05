@@ -48,7 +48,8 @@ std::array<uint8_t, 28> BuildDsuDataRequest(uint32_t client_id, uint8_t slot,
 // into Wii Remote 1024x768 IR camera coordinates matching Wii Sports KPAD framing.
 std::pair<uint16_t, uint16_t> NormalizedScreenToRemotePointer(float norm_x, float norm_y) noexcept;
 
-// Convert DSU accelerometer G readings (0, 0, +1 at rest) into RVL-CNT-01 HID bytes.
+// Convert Cemuhook DSU accelerometer G readings (DS4 frame: flat face-up = 0, -1, 0)
+// into RVL-CNT-01 HID bytes (Wii frame: flat face-up = 0, 0, +1 -> 0x80, 0x80, 0x9A).
 RemoteAccel DsuAccelToRemoteBytes(float accel_x_g, float accel_y_g, float accel_z_g) noexcept;
 
 // Parse and verify a DSUS Controller Data (0x100002) packet into Wii Remote state.
@@ -104,6 +105,10 @@ private:
     uint64_t last_gyro_timestamp_us_ = 0;
     float gyro_norm_x_ = 0.0f;
     float gyro_norm_y_ = 0.0f;
+    bool prev_minus_held_ = false;
+    bool has_minus_tap_ = false;
+    Clock::time_point minus_press_at_{};
+    Clock::time_point last_minus_tap_at_{};
     Clock::time_point last_subscribe_{};
     Clock::time_point last_packet_{};
 };

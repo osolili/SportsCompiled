@@ -89,6 +89,13 @@ public:
     void SetRemoteAccel(size_t slot, uint8_t x, uint8_t y, uint8_t z) {
         bt_hci_.SetRemoteAccel(slot, x, y, z);
     }
+    void SetRemoteRawIr(size_t slot, std::span<const uint8_t> raw_ir12) {
+        bt_hci_.SetRemoteRawIr(slot, raw_ir12);
+    }
+    void PushRemoteInputSample(size_t slot, uint16_t buttons, std::array<uint8_t, 3> accel,
+                               std::span<const uint8_t> raw_ir12 = {}) {
+        bt_hci_.PushRemoteInputSample(slot, buttons, accel, raw_ir12);
+    }
     void Reset();
 
     bool StmEventRegistered() const noexcept { return stm_event_registered_; }

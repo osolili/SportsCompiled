@@ -17,6 +17,7 @@
 #include "startup_probe/dsu_client.h"
 #include "startup_probe/host_audio.h"
 #include "startup_probe/remote_motion.h"
+#include "startup_probe/wiimote_linux.h"
 #ifdef SPORTS_ENABLE_AURORA
 #include "startup_probe/aurora_bridge.h"
 #endif
@@ -32,6 +33,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -196,16 +198,20 @@ bool g_keyboard_tennis_play = false;
 #endif
 bool g_keyboard_remote = false;
 bool g_dsu_gyro = false;
+std::vector<std::string> g_wiimote_specs;
 std::vector<std::string> g_dsu_endpoints;
 std::string g_nand_dir;
+std::array<sportscompiled::probe::WiimoteClient, sportscompiled::hle::BtHciDevice::kMaxRemotes> g_wiimote_clients;
 std::array<sportscompiled::probe::DsuClient, sportscompiled::hle::BtHciDevice::kMaxRemotes> g_dsu_clients;
 
 bool InteractiveRemoteEnabled() noexcept {
-    return g_keyboard_remote || !g_dsu_endpoints.empty();
+    return g_keyboard_remote || !g_wiimote_specs.empty() || !g_dsu_endpoints.empty();
 }
 
 size_t InteractiveRemoteCount() noexcept {
-    return std::max<size_t>(1u, g_dsu_endpoints.size());
+    return std::min<size_t>(
+        sportscompiled::hle::BtHciDevice::kMaxRemotes,
+        std::max<size_t>(1u, g_wiimote_specs.size() + g_dsu_endpoints.size()));
 }
 
 void MirrorWrite16(uint32_t address, uint16_t value, void*) {
@@ -1121,13 +1127,36 @@ void WrapSetTexCopyDst(CpuContext* ctx) {
 
 void OnAuroraRetrace(CpuContext* ctx) {
     using sportscompiled::probe::DrawnScene;
+    using namespace std::chrono;
     // VIGetCurrentFrameBuffer in RSPE01 Rev 1 reads this SDK global.
     const uint32_t xfb = read_ram<uint32_t>(ctx->gpr[13] - 25320u);
     const bool output_enabled =
         (g_vi.ReadRegByOffset(sportscompiled::hw::VideoInterface::kVerticalTimingOffset) &
          sportscompiled::hw::VideoInterface::kActiveVideoLinesMask) != 0;
     const auto result = sportscompiled::probe::PresentAuroraXfb(xfb, output_enabled);
+    if (result.presented &&
+        (g_checkpoint == Checkpoint::None || g_checkpoint == Checkpoint::TitlePlayback)) {
+        // WrapSleepThread calls PumpBoundRetrace on every DVD/IOS wait, so only
+        // real presented frames advance the 59.94 Hz NTSC frame pacer.
+        constexpr auto kNtscFramePeriod = nanoseconds{16'683'333};
+        constexpr auto kPresentLead = milliseconds{2};
+        static auto next_frame_at = steady_clock::time_point::min();
+        const auto after = steady_clock::now();
+        if (next_frame_at == steady_clock::time_point::min() ||
+            after > next_frame_at + kNtscFramePeriod) {
+            next_frame_at = after;
+        } else if (next_frame_at > after + kPresentLead) {
+            std::this_thread::sleep_until(next_frame_at - kPresentLead);
+        }
+        next_frame_at += kNtscFramePeriod;
+    }
     if (InteractiveRemoteEnabled()) {
+        std::vector<std::string> claimed_hidraw;
+        for (size_t i = 0; i < g_wiimote_specs.size(); ++i) {
+            if (!g_wiimote_clients[i].DevicePath().empty()) {
+                claimed_hidraw.push_back(g_wiimote_clients[i].DevicePath());
+            }
+        }
         const size_t count = g_ios_kernel.RemoteFixtureCount();
         for (size_t slot = 0; slot < count; ++slot) {
             sportscompiled::probe::AuroraRemoteInput remote;
@@ -1135,8 +1164,43 @@ void OnAuroraRetrace(CpuContext* ctx) {
             if (use_keyboard) {
                 remote = sportscompiled::probe::ReadAuroraRemoteInput(g_keyboard_tennis_play);
             }
+            if (slot < g_wiimote_specs.size()) {
+                std::vector<sportscompiled::probe::WiimoteSample> samples;
+                const bool polled = g_wiimote_clients[slot].Poll(samples, claimed_hidraw);
+                if (!g_wiimote_clients[slot].DevicePath().empty()) {
+                    claimed_hidraw.push_back(g_wiimote_clients[slot].DevicePath());
+                }
+                if (polled) {
+                    for (const auto& sample : samples) {
+                        const uint16_t buttons = sample.buttons | remote.buttons;
+                        if (sample.has_ir && sample.ir_visible) {
+                            g_ios_kernel.PushRemoteInputSample(
+                                slot, buttons, sample.accel, sample.raw_ir);
+                        } else {
+                            g_ios_kernel.SetRemoteButtons(slot, buttons);
+                            g_ios_kernel.SetRemoteAccel(
+                                slot, sample.accel[0], sample.accel[1], sample.accel[2]);
+                            if (use_keyboard && remote.pointing) {
+                                g_ios_kernel.SetRemotePointer(
+                                    slot, remote.camera_x, remote.camera_y, true);
+                            } else {
+                                g_ios_kernel.SetRemoteRawIr(slot, sample.raw_ir);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if (g_wiimote_clients[slot].IsConnected()) {
+                    if (use_keyboard && remote.buttons != 0u) {
+                        g_ios_kernel.SetRemoteButtons(slot, remote.buttons);
+                    }
+                    continue;
+                }
+            }
+            const size_t dsu_index =
+                slot >= g_wiimote_specs.size() ? slot - g_wiimote_specs.size() : count;
             sportscompiled::probe::DsuRemoteState dsu;
-            if (slot < g_dsu_endpoints.size() && g_dsu_clients[slot].Poll(dsu)) {
+            if (dsu_index < g_dsu_endpoints.size() && g_dsu_clients[dsu_index].Poll(dsu)) {
                 remote.buttons |= dsu.buttons;
                 if (!use_keyboard || dsu.has_pointer_input || !remote.pointing) {
                     remote.camera_x = dsu.camera_x;
@@ -1859,15 +1923,29 @@ int main(int argc, char** argv) {
                         g_play_audio = true;
                     } else if (flag == "--keyboard" && !g_keyboard_remote) {
                         g_keyboard_remote = true;
+                    } else if (flag == "--wiimote" &&
+                               g_wiimote_specs.size() + g_dsu_endpoints.size() <
+                                   sportscompiled::hle::BtHciDevice::kMaxRemotes) {
+                        std::string spec = "auto";
+                        if (i + 1 < argc && argv[i + 1][0] != '-') {
+                            spec = argv[++i];
+                        }
+                        g_wiimote_specs.push_back(std::move(spec));
+                    } else if (flag.rfind("--wiimote=", 0) == 0 &&
+                               g_wiimote_specs.size() + g_dsu_endpoints.size() <
+                                   sportscompiled::hle::BtHciDevice::kMaxRemotes) {
+                        g_wiimote_specs.emplace_back(flag.substr(10));
                     } else if (flag == "--dsu" &&
-                               g_dsu_endpoints.size() < sportscompiled::hle::BtHciDevice::kMaxRemotes) {
+                               g_wiimote_specs.size() + g_dsu_endpoints.size() <
+                                   sportscompiled::hle::BtHciDevice::kMaxRemotes) {
                         std::string ep = "127.0.0.1:26760";
                         if (i + 1 < argc && argv[i + 1][0] != '-') {
                             ep = argv[++i];
                         }
                         g_dsu_endpoints.push_back(std::move(ep));
                     } else if (flag.rfind("--dsu=", 0) == 0 &&
-                               g_dsu_endpoints.size() < sportscompiled::hle::BtHciDevice::kMaxRemotes) {
+                               g_wiimote_specs.size() + g_dsu_endpoints.size() <
+                                   sportscompiled::hle::BtHciDevice::kMaxRemotes) {
                         g_dsu_endpoints.emplace_back(flag.substr(6));
                     } else if (flag == "--dsu-gyro" && !g_dsu_gyro) {
                         g_dsu_gyro = true;
@@ -1890,7 +1968,7 @@ int main(int argc, char** argv) {
                      "|--check-tennis-match|--check-tennis-serve|--check-tennis-point|--check-tennis-game"
                      "|--check-baseball-scene|--check-bowling-scene|--check-golf-scene"
 #ifdef SPORTS_ENABLE_AURORA
-                     " [--render [--audio]]|--preview-title|--render [--audio] [--keyboard] [--dsu [HOST[:PORT][/SLOT]]]... [--dsu-gyro] [--nand-dir PATH]"
+                     " [--render [--audio]]|--preview-title|--render [--audio] [--keyboard] [--wiimote [auto|/dev/hidrawX|MAC]]... [--dsu [HOST[:PORT][/SLOT]]]... [--dsu-gyro] [--nand-dir PATH]"
                      "|--check-title-handoff|--check-title-playback"
 #endif
                      "]]\n",
@@ -1973,15 +2051,29 @@ int main(int argc, char** argv) {
         if (g_keyboard_remote) {
             std::fputs("[probe] desktop remote: mouse=pointer, click/Z=A, X=B, Enter=A+B, arrows=D-pad, Space/R-click=swing\n", stderr);
         }
-        for (size_t slot = 0; slot < g_dsu_endpoints.size(); ++slot) {
-            g_dsu_clients[slot].SetGyroPointerEnabled(g_dsu_gyro);
-            if (!g_dsu_clients[slot].OpenSpec(g_dsu_endpoints[slot])) {
+        std::vector<std::string> claimed_hidraw;
+        for (size_t slot = 0; slot < g_wiimote_specs.size(); ++slot) {
+            if (!g_wiimote_clients[slot].Open(
+                    g_wiimote_specs[slot], static_cast<uint8_t>(slot), claimed_hidraw)) {
+                StopPresentation();
+                return 2;
+            }
+            if (!g_wiimote_clients[slot].DevicePath().empty()) {
+                claimed_hidraw.push_back(g_wiimote_clients[slot].DevicePath());
+            }
+            std::fprintf(stderr, "[probe] Wii Remote %zu backend: %s\n", slot + 1u,
+                         g_wiimote_clients[slot].PeerDescription().c_str());
+        }
+        for (size_t idx = 0; idx < g_dsu_endpoints.size(); ++idx) {
+            const size_t player_slot = g_wiimote_specs.size() + idx;
+            g_dsu_clients[idx].SetGyroPointerEnabled(g_dsu_gyro);
+            if (!g_dsu_clients[idx].OpenSpec(g_dsu_endpoints[idx])) {
                 StopPresentation();
                 return 2;
             }
             std::fprintf(stderr,
                          "[probe] DSU Wii Remote %zu targeting %s; start WiiMoteDSU / DSU server on LAN\n",
-                         slot + 1u, g_dsu_clients[slot].PeerDescription().c_str());
+                         player_slot + 1u, g_dsu_clients[idx].PeerDescription().c_str());
         }
     }
 #endif
@@ -1991,8 +2083,11 @@ int main(int argc, char** argv) {
     cpu.pc = kEntry;
     InvokeDirectCpu<kEntry>(&cpu);
 #ifdef SPORTS_ENABLE_AURORA
-    for (size_t slot = 0; slot < g_dsu_endpoints.size(); ++slot) {
-        g_dsu_clients[slot].Close();
+    for (size_t slot = 0; slot < g_wiimote_specs.size(); ++slot) {
+        g_wiimote_clients[slot].Close();
+    }
+    for (size_t idx = 0; idx < g_dsu_endpoints.size(); ++idx) {
+        g_dsu_clients[idx].Close();
     }
     if (g_render) {
         StopPresentation();

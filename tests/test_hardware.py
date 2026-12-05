@@ -159,6 +159,15 @@ class HardwareTests(unittest.TestCase):
             ],
         )
 
+    def test_wiimote_linux(self):
+        self.run_cpp_test(
+            "test_wiimote_linux",
+            [
+                TESTS_DIR / "test_wiimote_linux.cpp",
+                RUNTIME / "startup_probe" / "wiimote_linux.cpp",
+            ],
+        )
+
     def test_extracted_disc(self):
         self.run_cpp_test(
             "test_extracted_disc",

@@ -141,9 +141,9 @@ int TestRequestsAndEndpointParsing() {
 }
 
 int TestPacketDecodingAndMapping() {
-    // All 11 RVL-CNT-01 core buttons = 0x9F1F.
+    // All 11 RVL-CNT-01 core buttons = 0x9F1F; flat DS4 rest accel (0, -1, 0) -> Wii (0, 0, +1).
     const auto all_buttons =
-        MakeServerDataPacket(0u, 2u, 1u, 10u, 0xF9u, 0xF0u, 1u, 128u, 128u, 0.0f, 0.0f, 1.0f);
+        MakeServerDataPacket(0u, 2u, 1u, 10u, 0xF9u, 0xF0u, 1u, 128u, 128u, 0.0f, -1.0f, 0.0f);
     DsuRemoteState state;
     CHECK(ParseDsuDataPacket(all_buttons, 0u, state));
     CHECK(state.connected);
@@ -164,17 +164,17 @@ int TestPacketDecodingAndMapping() {
 
     // Right Stick deflected right/up moves camera_x lower (cursor right) and camera_y lower (up).
     const auto center_pkt =
-        MakeServerDataPacket(0u, 2u, 1u, 11u, 0x00u, 0x20u, 0u, 128u, 128u, 0.0f, 0.0f, 1.0f);
+        MakeServerDataPacket(0u, 2u, 1u, 11u, 0x00u, 0x40u, 0u, 128u, 128u, 0.0f, 0.0f, 1.0f);
     DsuRemoteState center;
     CHECK(ParseDsuDataPacket(center_pkt, 0u, center));
-    CHECK(center.buttons == 0x0800u); // Cross -> A
+    CHECK(center.buttons == 0x0800u); // Cross (0x40) -> A
 
     const auto aim_pkt =
-        MakeServerDataPacket(0u, 2u, 1u, 12u, 0x00u, 0x10u, 0u, 255u, 255u, 2.0f, -2.0f, 0.0f);
+        MakeServerDataPacket(0u, 2u, 1u, 12u, 0x00u, 0x80u, 0u, 255u, 255u, 2.0f, 0.0f, -2.0f);
     DsuRemoteState aimed;
     CHECK(ParseDsuDataPacket(aim_pkt, 0u, aimed));
     CHECK(aimed.has_pointer_input);
-    CHECK(aimed.buttons == 0x0400u); // Square -> B
+    CHECK(aimed.buttons == 0x0400u); // Square (0x80) -> B
     CHECK(aimed.camera_x < center.camera_x);
     CHECK(aimed.camera_y < center.camera_y);
     CHECK(aimed.accel[0] == 180u && aimed.accel[1] == 76u && aimed.accel[2] == 128u);
@@ -240,7 +240,7 @@ int TestUdpLoopbackHandshake() {
 
     // Send packet #2 (A+B pressed + swing accel) and stale packet #1.
     const auto p2 =
-        MakeServerDataPacket(0u, 2u, 1u, 2u, 0x00u, 0x30u, 0u, 128u, 128u, 1.5f, -1.0f, 0.5f);
+        MakeServerDataPacket(0u, 2u, 1u, 2u, 0x00u, 0xC0u, 0u, 128u, 128u, 1.5f, -1.0f, 0.5f);
     const auto p1 =
         MakeServerDataPacket(0u, 2u, 1u, 1u, 0x00u, 0x00u, 0u, 128u, 128u, 0.0f, 0.0f, 1.0f);
     CHECK(::sendto(srv, p2.data(), p2.size(), 0, reinterpret_cast<const sockaddr*>(&peer),
@@ -303,9 +303,9 @@ int TestGyroPointerAndRecenter() {
     DsuRemoteState s1;
     CHECK(client.Poll(s1));
 
-    // Yaw left (-70 deg/s for 0.1s -> +0.2 norm_x -> cursor moves right, camera_x drops).
+    // Yaw right (+70 deg/s for 0.1s -> +0.2 norm_x -> cursor moves right, camera_x drops).
     const auto p2 = MakeServerDataPacket(1u, 2u, 1u, 2u, 0u, 0u, 0u, 128u, 128u, 0.0f, 0.0f, 1.0f,
-                                         false, 0u, 0u, 1100000ULL, 25.0f, -70.0f, 0.0f);
+                                         false, 0u, 0u, 1100000ULL, 25.0f, 70.0f, 0.0f);
     CHECK(::sendto(srv, p2.data(), p2.size(), 0, reinterpret_cast<const sockaddr*>(&peer),
                    peer_len) == static_cast<ssize_t>(p2.size()));
     DsuRemoteState s2;
@@ -313,14 +313,85 @@ int TestGyroPointerAndRecenter() {
     CHECK(s2.has_pointer_input);
     CHECK(s2.camera_x < s1.camera_x && s2.camera_y < s1.camera_y);
 
-    // L3 (0x02 in buttons1) recenters gyro cursor back to neutral center.
-    const auto p3 = MakeServerDataPacket(1u, 2u, 1u, 3u, 0x02u, 0u, 0u, 128u, 128u, 0.0f, 0.0f,
+    // 1+2 (0x30 in buttons2) also recenters gyro cursor back to neutral center.
+    const auto p3 = MakeServerDataPacket(1u, 2u, 1u, 3u, 0u, 0x30u, 0u, 128u, 128u, 0.0f, 0.0f,
                                          1.0f, false, 0u, 0u, 1150000ULL, 0.0f, 0.0f, 0.0f);
     CHECK(::sendto(srv, p3.data(), p3.size(), 0, reinterpret_cast<const sockaddr*>(&peer),
                    peer_len) == static_cast<ssize_t>(p3.size()));
     DsuRemoteState s3;
     CHECK(client.Poll(s3));
     CHECK(s3.camera_x == s1.camera_x && s3.camera_y == s1.camera_y);
+
+    // Double-tapping Minus (0x01 in buttons1) also recenters gyro cursor on single-touch screens.
+    const auto p4 = MakeServerDataPacket(1u, 2u, 1u, 4u, 0u, 0u, 0u, 128u, 128u, 0.0f, 0.0f,
+                                         1.0f, false, 0u, 0u, 1200000ULL, 25.0f, 70.0f, 0.0f);
+    const auto p5 = MakeServerDataPacket(1u, 2u, 1u, 5u, 0u, 0u, 0u, 128u, 128u, 0.0f, 0.0f,
+                                         1.0f, false, 0u, 0u, 1300000ULL, 25.0f, 70.0f, 0.0f);
+    CHECK(::sendto(srv, p4.data(), p4.size(), 0, reinterpret_cast<const sockaddr*>(&peer),
+                   peer_len) == static_cast<ssize_t>(p4.size()));
+    CHECK(client.Poll(s3));
+    CHECK(::sendto(srv, p5.data(), p5.size(), 0, reinterpret_cast<const sockaddr*>(&peer),
+                   peer_len) == static_cast<ssize_t>(p5.size()));
+    CHECK(client.Poll(s3));
+    CHECK(s3.camera_x < s1.camera_x);
+
+    const auto m1 = MakeServerDataPacket(1u, 2u, 1u, 6u, 0x01u, 0u, 0u, 128u, 128u, 0.0f, 0.0f,
+                                         1.0f, false, 0u, 0u, 1350000ULL, 0.0f, 0.0f, 0.0f);
+    const auto m0 = MakeServerDataPacket(1u, 2u, 1u, 7u, 0x00u, 0u, 0u, 128u, 128u, 0.0f, 0.0f,
+                                         1.0f, false, 0u, 0u, 1400000ULL, 0.0f, 0.0f, 0.0f);
+    const auto m2 = MakeServerDataPacket(1u, 2u, 1u, 8u, 0x01u, 0u, 0u, 128u, 128u, 0.0f, 0.0f,
+                                         1.0f, false, 0u, 0u, 1450000ULL, 0.0f, 0.0f, 0.0f);
+    CHECK(::sendto(srv, m1.data(), m1.size(), 0, reinterpret_cast<const sockaddr*>(&peer),
+                   peer_len) == static_cast<ssize_t>(m1.size()));
+    CHECK(client.Poll(s3));
+    CHECK(::sendto(srv, m0.data(), m0.size(), 0, reinterpret_cast<const sockaddr*>(&peer),
+                   peer_len) == static_cast<ssize_t>(m0.size()));
+    CHECK(client.Poll(s3));
+    CHECK(::sendto(srv, m2.data(), m2.size(), 0, reinterpret_cast<const sockaddr*>(&peer),
+                   peer_len) == static_cast<ssize_t>(m2.size()));
+    CHECK(client.Poll(s3));
+    CHECK(s3.camera_x == s1.camera_x && s3.camera_y == s1.camera_y);
+
+    // Turning far past the left edge (-105 deg in 0.1s ticks) then returning +105 deg
+    // must land back on dead center rather than drifting right from wall clamping.
+    uint32_t pkt_num = 9u;
+    uint64_t ts_us = 1500000ULL;
+    for (int i = 0; i < 15; ++i) {
+        ts_us += 100000ULL;
+        const auto turn_left = MakeServerDataPacket(1u, 2u, 1u, pkt_num++, 0u, 0u, 0u, 128u, 128u,
+                                                    0.0f, -1.0f, 0.0f, false, 0u, 0u, ts_us, 0.0f,
+                                                    -70.0f, 0.0f);
+        CHECK(::sendto(srv, turn_left.data(), turn_left.size(), 0,
+                       reinterpret_cast<const sockaddr*>(&peer),
+                       peer_len) == static_cast<ssize_t>(turn_left.size()));
+        CHECK(client.Poll(s3));
+    }
+    CHECK(s3.camera_x > s1.camera_x);
+    for (int i = 0; i < 15; ++i) {
+        ts_us += 100000ULL;
+        const auto turn_right = MakeServerDataPacket(1u, 2u, 1u, pkt_num++, 0u, 0u, 0u, 128u, 128u,
+                                                     0.0f, -1.0f, 0.0f, false, 0u, 0u, ts_us, 0.0f,
+                                                     70.0f, 0.0f);
+        CHECK(::sendto(srv, turn_right.data(), turn_right.size(), 0,
+                       reinterpret_cast<const sockaddr*>(&peer),
+                       peer_len) == static_cast<ssize_t>(turn_right.size()));
+        CHECK(client.Poll(s3));
+    }
+    CHECK(s3.camera_x == s1.camera_x && s3.camera_y == s1.camera_y);
+
+    // Burst of packets inside one Poll() preserves the strongest swing accel peak.
+    const auto swing_peak = MakeServerDataPacket(1u, 2u, 1u, pkt_num++, 0u, 0u, 0u, 128u, 128u,
+                                                 3.0f, -1.0f, 0.0f, false, 0u, 0u, ts_us + 5000ULL);
+    const auto swing_tail = MakeServerDataPacket(1u, 2u, 1u, pkt_num++, 0u, 0u, 0u, 128u, 128u,
+                                                 0.0f, -1.0f, 0.0f, false, 0u, 0u, ts_us + 10000ULL);
+    CHECK(::sendto(srv, swing_peak.data(), swing_peak.size(), 0,
+                   reinterpret_cast<const sockaddr*>(&peer),
+                   peer_len) == static_cast<ssize_t>(swing_peak.size()));
+    CHECK(::sendto(srv, swing_tail.data(), swing_tail.size(), 0,
+                   reinterpret_cast<const sockaddr*>(&peer),
+                   peer_len) == static_cast<ssize_t>(swing_tail.size()));
+    CHECK(client.Poll(s3));
+    CHECK(s3.accel[0] == 206u);
 
     client.Close();
     ::close(srv);

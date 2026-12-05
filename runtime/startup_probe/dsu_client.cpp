@@ -140,10 +140,14 @@ std::pair<uint16_t, uint16_t> NormalizedScreenToRemotePointer(float norm_x, floa
 }
 
 RemoteAccel DsuAccelToRemoteBytes(float accel_x_g, float accel_y_g, float accel_z_g) noexcept {
+    // Cemuhook DSU uses DS4 axes (X=right, -Y=up out of face, Z=forward),
+    // whereas Wii Remote uses (X=right, Y=forward, Z=up out of face).
+    // Mapping (ax, az, -ay) ensures flat face-up produces Wii Z=+1G (0x9A) so
+    // KPAD's horizon check keeps the IR pointer visible when held flat.
     return {
         ClampAccelByte(accel_x_g),
-        ClampAccelByte(accel_y_g),
         ClampAccelByte(accel_z_g),
+        ClampAccelByte(-accel_y_g),
     };
 }
 
@@ -187,12 +191,15 @@ bool ParseDsuDataPacket(std::span<const uint8_t> packet, uint8_t expected_slot,
     if (buttons1 & 0x08u) parsed.buttons |= kRemotePlus;
     if (buttons1 & 0x01u) parsed.buttons |= kRemoteMinus;
 
-    if (buttons2 & 0x80u) parsed.buttons |= kRemoteOne;
-    if (buttons2 & 0x40u) parsed.buttons |= kRemoteTwo;
-    if (buttons2 & 0x20u) parsed.buttons |= kRemoteA;
-    if (buttons2 & 0x10u) parsed.buttons |= kRemoteB;
+    if (buttons2 & 0x80u) parsed.buttons |= kRemoteB;   // Square -> B
+    if (buttons2 & 0x40u) parsed.buttons |= kRemoteA;   // Cross -> A
+    if (buttons2 & 0x20u) parsed.buttons |= kRemoteTwo; // Circle -> 2
+    if (buttons2 & 0x10u) parsed.buttons |= kRemoteOne; // Triangle -> 1
     if (home != 0u) parsed.buttons |= kRemoteHome;
-    parsed.recenter_requested = (buttons1 & 0x06u) != 0u; // L3 or R3 recenters gyro cursor
+    // L3/R3 on full controllers, or 1+2 / -++ on Wii Remote DSU layouts, recenter gyro IR.
+    parsed.recenter_requested = (buttons1 & 0x06u) != 0u ||
+                                (buttons2 & 0x30u) == 0x30u ||
+                                (buttons1 & 0x09u) == 0x09u;
 
     // Touchpad takes priority if active; otherwise virtual IR maps from Right Stick.
     float norm_x = 0.0f;
@@ -349,6 +356,8 @@ bool DsuClient::Open(std::string_view endpoint, uint8_t slot, bool accept_any_sl
     has_gyro_timestamp_ = false;
     gyro_norm_x_ = 0.0f;
     gyro_norm_y_ = 0.0f;
+    prev_minus_held_ = false;
+    has_minus_tap_ = false;
     SendSubscribeRequests(Clock::now());
     return true;
 }
@@ -373,6 +382,8 @@ void DsuClient::Close() noexcept {
     has_gyro_timestamp_ = false;
     gyro_norm_x_ = 0.0f;
     gyro_norm_y_ = 0.0f;
+    prev_minus_held_ = false;
+    has_minus_tap_ = false;
 }
 
 void DsuClient::SendSubscribeRequests(Clock::time_point now) noexcept {
@@ -395,6 +406,16 @@ bool DsuClient::Poll(DsuRemoteState& out) {
         SendSubscribeRequests(now);
     }
 
+    auto accel_energy = [](const RemoteAccel& a) noexcept -> uint32_t {
+        const int dx = static_cast<int>(a[0]) - static_cast<int>(kRestAccel[0]);
+        const int dy = static_cast<int>(a[1]) - static_cast<int>(kRestAccel[1]);
+        const int dz = static_cast<int>(a[2]) - static_cast<int>(kRestAccel[2]);
+        return static_cast<uint32_t>(dx * dx + dy * dy + dz * dz);
+    };
+    bool updated_in_poll = false;
+    RemoteAccel peak_accel = kRestAccel;
+    uint32_t peak_energy = 0u;
+
     std::array<uint8_t, 256> buffer{};
     for (int i = 0; i < 64; ++i) {
         const ssize_t n = ::recv(sock_fd_, buffer.data(), buffer.size(), MSG_DONTWAIT);
@@ -408,13 +429,37 @@ bool DsuClient::Poll(DsuRemoteState& out) {
             state_ = DsuRemoteState{};
             has_packet_ = false;
             last_packet_ = now;
+            updated_in_poll = false;
             continue;
         }
 
         if (!has_packet_ || IsNewerPacketNumber(candidate.packet_number, state_.packet_number) ||
             (now - last_packet_ >= kDisconnectTimeout)) {
+            const uint32_t energy = accel_energy(candidate.accel);
+            if (!updated_in_poll || energy > peak_energy) {
+                peak_energy = energy;
+                peak_accel = candidate.accel;
+                updated_in_poll = true;
+            }
+            const bool minus_held = (candidate.buttons & kRemoteMinus) != 0u;
+            bool minus_recenter = false;
+            if (minus_held && !prev_minus_held_) {
+                if (has_minus_tap_ &&
+                    (now - last_minus_tap_at_ <= std::chrono::milliseconds(500))) {
+                    minus_recenter = true;
+                    has_minus_tap_ = false;
+                } else {
+                    has_minus_tap_ = true;
+                    last_minus_tap_at_ = now;
+                }
+                minus_press_at_ = now;
+            } else if (minus_held && (now - minus_press_at_ >= std::chrono::milliseconds(350))) {
+                minus_recenter = true;
+            }
+            prev_minus_held_ = minus_held;
+
             if (gyro_pointer_enabled_ && !candidate.has_pointer_input) {
-                if (candidate.recenter_requested) {
+                if (candidate.recenter_requested || minus_recenter) {
                     gyro_norm_x_ = 0.0f;
                     gyro_norm_y_ = 0.0f;
                 } else if (has_gyro_timestamp_ &&
@@ -423,29 +468,30 @@ bool DsuClient::Poll(DsuRemoteState& out) {
                         0.1f,
                         static_cast<float>(candidate.motion_timestamp_us - last_gyro_timestamp_us_) *
                             1e-6f);
-                    constexpr float kDeadzoneDps = 2.5f;
+                    constexpr float kDeadzoneDps = 1.5f;
                     constexpr float kHalfScreenDeg = 35.0f;
                     const float yaw =
                         std::abs(candidate.gyro_yaw_dps) > kDeadzoneDps ? candidate.gyro_yaw_dps : 0.0f;
                     const float pitch = std::abs(candidate.gyro_pitch_dps) > kDeadzoneDps ?
                                             candidate.gyro_pitch_dps :
                                             0.0f;
-                    gyro_norm_x_ = std::clamp(gyro_norm_x_ - (yaw * dt) / kHalfScreenDeg, -1.0f, 1.0f);
-                    gyro_norm_y_ =
-                        std::clamp(gyro_norm_y_ - (pitch * dt) / kHalfScreenDeg, -1.0f, 1.0f);
+                    // Track true physical angle beyond +/-1.0 so hitting screen edges
+                    // does not introduce center drift when returning toward the TV.
+                    gyro_norm_x_ += (yaw * dt) / kHalfScreenDeg;
+                    gyro_norm_y_ -= (pitch * dt) / kHalfScreenDeg;
                 }
                 const auto [gx, gy] = NormalizedScreenToRemotePointer(gyro_norm_x_, gyro_norm_y_);
                 candidate.camera_x = gx;
                 candidate.camera_y = gy;
                 candidate.pointing = true;
-                candidate.has_pointer_input =
-                    std::abs(gyro_norm_x_) > 0.01f || std::abs(gyro_norm_y_) > 0.01f;
+                candidate.has_pointer_input = true;
             }
             if (candidate.motion_timestamp_us != 0u) {
                 last_gyro_timestamp_us_ = candidate.motion_timestamp_us;
                 has_gyro_timestamp_ = true;
             }
             state_ = candidate;
+            state_.accel = peak_accel;
             has_packet_ = true;
             last_packet_ = now;
         }
@@ -455,6 +501,8 @@ bool DsuClient::Poll(DsuRemoteState& out) {
         state_ = DsuRemoteState{};
         has_packet_ = false;
         has_gyro_timestamp_ = false;
+        prev_minus_held_ = false;
+        has_minus_tap_ = false;
     }
 
     out = state_;

@@ -4,17 +4,29 @@
 
 [BtHciDevice](runtime/hle/bt_hci_device.h) and [IosKernel](runtime/hle/ios_kernel.h)
 now support up to four paired Wii Remotes (`kMaxRemotes = 4`, sequential pairing
-handshakes on handles `0x000B`–`0x000E`, per-slot `BT.DINF`, and round-robin
-HID reports). The Aurora probe now accepts repeatable `--dsu [HOST[:PORT][/SLOT]]`
-endpoints for 1P–4P LAN phones (`WiiMoteDSU`) plus `--dsu-gyro` for integrated
-pitch/yaw gyro IR pointing (`L3`/`R3` recenter). Both `test_dsu_client` and
-`test_bt_remote_fixture` pass (`Ran 13 tests OK`), and a two-player loopback
-DSU check (`--render --dsu ... --dsu ... --dsu-gyro --nand-dir`) paired both
-remotes, saved `RPSports.dat` + `banner.bin`, and navigated Title → Sports Menu
-→ Player Select. `renderer-build`'s SDL3 ALSA backend (`libasound.so.2`) also
-passed `--check-title-playback` via the desktop PipeWire-ALSA route when
-`XDG_RUNTIME_DIR` exposes `pipewire-0` (`64644` frames consumed, `0` dropped,
-`0` empty periods).
+handshakes on handles `0x000B`–`0x000E`, per-slot `BT.DINF`, raw 12-byte
+Extended IR dots via `SetRemoteRawIr`, and queued `100 Hz` sample replay via
+`PushRemoteInputSample`).
+
+The desktop Aurora runner ([probe.cpp](runtime/startup_probe/probe.cpp)) now:
+- Paces presented interactive frames to NTSC `59.94 Hz` (`16.683 ms`, verified by
+  `--check-title-playback` at `120` title presents / `64644` audio frames with
+  `0` dropped and `0` empty periods), preventing `2x` double-speed execution on
+  `120 Hz`+ gaming monitors.
+- Supports repeatable `--wiimote [auto|/dev/hidrawX|MAC]`
+  ([wiimote_linux.h](runtime/startup_probe/wiimote_linux.h)) for real Wii
+  Remotes (`057E:0306`) and Wii Remote Plus (`057E:0330`) via Linux `hidraw` or
+  BlueZ L2CAP (`PSM 0x11`/`0x13`), verified by unit tests (`test_wiimote_linux`,
+  `test_bt_remote_fixture`; physical Wii Remote pairing not yet tested).
+- Supports repeatable `--dsu [HOST[:PORT][/SLOT]]` + `--dsu-gyro` with live-tested
+  iOS `DSU Controller` fixes: DS4 `Square/Cross/Circle/Triangle` bitmasks,
+  DS4-to-Wii accel transform `(ax, az, -ay)` so flat face-up keeps `KPAD` cursor
+  visible, unclamped off-screen virtual gyro angle tracking, single-finger hold
+  or double-tap `-` (plus `1+2` / `-++` / `L3`/`R3`) recenter, and burst
+  swing-peak preservation. Live test with an iPhone on Wi-Fi (`192.168.1.174:26760/1`)
+  created `RPSports.dat` and entered Sports Menu, Player Select, and Tennis
+  with live speaker audio; physical iOS DSU Wi-Fi throttling (`~35 Hz` bursts)
+  still drops fast swings compared to native `100 Hz` Wii Remotes.
 
 ## 2026-12-03
 
@@ -59,14 +71,14 @@ boot 2.
 
 ## Next goals
 
-1. Test physical phone Wi-Fi pairing (`WiiMoteDSU` across 1P–4P) and physical
-   desktop/TV speaker output during active Tennis, Baseball, Bowling, and Golf play.
-2. Build and measure Raspberry Pi 5 (Linux ARM64) frame pacing and Vulkan
-   presentation across Tennis, Bowling, Baseball, and Golf.
-3. Add clean ALSA/PipeWire detection hints (or header shim) so fresh Aurora CMake
-   builds without `-dev` packages enable desktop audio out of the box.
-4. Optionally add Nunchuk extension reporting in IOS Bluetooth HLE if Boxing
-   is pursued later.
+1. Test real Wii Remote / Wii Remote Plus (`--wiimote`) + USB IR sensor bar
+   across 1P–2P Tennis, Baseball, Bowling, and Golf on desktop Linux.
+2. Build and tune Raspberry Pi 5 (Linux ARM64) Vulkan presentation & frame
+   pacing across Tennis, Bowling, Baseball, and Golf.
+3. Add clean ALSA/PipeWire detection hints so fresh Aurora CMake builds without
+   `-dev` packages enable desktop audio out of the box.
+4. Continue lifting / optimizing hot gameplay paths and optionally add Nunchuk
+   extension reporting in IOS Bluetooth HLE if Boxing is pursued later.
 
 The static probe's `--check-tennis-scene` drives a synthetic Wii Remote
 through one-player selection and reaches the retail Tennis scene.

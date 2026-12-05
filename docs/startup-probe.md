@@ -93,36 +93,48 @@ pixels. The separate, disc-free renderer smoke verifies XFB pixel contents
 using a two-frame fixture. `--preview-title` is a diagnostic that presents
 the embedded framebuffer (EFB) at the VI handoff, bypassing display-copy
 filtering and clear. Use `--render --audio` for live audio, `--render --keyboard` for desktop
-Wii Remote controls, or repeatable `--render --dsu [HOST[:PORT][/SLOT]]`
-(with optional `--dsu-gyro`) for 1P–4P LAN Cemuhook DSU controllers.
+Wii Remote controls, repeatable `--render --wiimote [auto|/dev/hidrawX|MAC]` for
+real Linux Bluetooth Wii Remotes (`RVL-CNT-01` / `RVL-CNT-01-TR`), or repeatable
+`--render --dsu [HOST[:PORT][/SLOT]]` (with optional `--dsu-gyro`) for 1P–4P LAN
+Cemuhook DSU controllers. Interactive `--render` frames are paced to `59.94 Hz`
+(`16.683 ms` NTSC) so fast `120 Hz`+ monitors stay at 1.0x speed.
 
-## Use desktop and phone (DSU) controls
+## Use real Wii Remotes, desktop, and phone (DSU) controls
 
 ```sh
 build=work/rspe01_01/renderer-build
+"$build/startup-probe" --disc-dir work/rspe01_01/disc --render --audio --wiimote --wiimote --nand-dir work/rspe01_01/nand
 "$build/startup-probe" --disc-dir work/rspe01_01/disc --render --keyboard --nand-dir work/rspe01_01/nand
 "$build/startup-probe" --disc-dir work/rspe01_01/disc --render --audio \
-  --dsu 192.168.1.50:26760/0 --dsu 192.168.1.51:26760/0 --dsu-gyro --nand-dir work/rspe01_01/nand
+  --dsu 192.168.1.50:26760/1 --dsu-gyro --nand-dir work/rspe01_01/nand
 ```
 
-In the focused desktop window, Enter sends A+B, Z or left-click sends A, X
-sends B, and the arrows send the Wii Remote D-pad. The mouse emulates the
-sensor-bar pointer in the rendered picture. On the Tennis court, Space or
+With repeatable `--wiimote [SPEC]` (defaults to `auto`, up to 4 remotes; supports
+`/dev/hidrawX` for OS-paired Nintendo `057E:0306` / `057E:0330` controllers or a
+Bluetooth MAC `AA:BB:CC:DD:EE:FF` for direct BlueZ L2CAP in Sync / `1+2` mode),
+the probe streams `100 Hz` buttons, 8-bit XYZ accelerometer bytes, and Extended
+12-byte sensor-bar IR blobs directly into `BtHciDevice`. Physical Wii Remote
+hardware pairing remains to be tested on hardware; `test_wiimote_linux` and
+`test_bt_remote_fixture` verify report decoding, init sequences, and `100 Hz`
+queueing.
+
+In the focused desktop window (`--keyboard`), Enter sends A+B, Z or left-click
+sends A, X sends B, and the arrows send the Wii Remote D-pad. The mouse emulates
+the sensor-bar pointer in the rendered picture (and acts as pointer backup for
+player 1 when `--wiimote` sees no IR bar). On the Tennis court, Space or
 right-click sends a synthetic accelerometer sweep and returns the remote to rest.
 With repeatable `--dsu [HOST[:PORT][/SLOT]]` (up to 4 remotes; defaults to
 `127.0.0.1:26760/0`), the probe polls Cemuhook DSU (`v1001`) UDP servers such
-as `WiiMoteDSU`, mapping Cross/Square/Triangle/Circle to `A`/`B`/`1`/`2`,
-Share/Options/PS to `-`/`+`/Home, D-pad, touchpad or Right Stick to sensor-bar
-pointer coordinates, and IMU accelerometer G values to Wii Remote HID bytes
-(player 1 can be combined with `--keyboard`). Pass `--dsu-gyro` to integrate DSU
-pitch/yaw gyro degrees/s into IR cursor aiming whenever touchpad and Right Stick
-are idle (`L3`/`R3` recenters the gyro cursor). Input goes through IOS Bluetooth
-and the translated WPAD/KPAD. X11 desktop input with `--render --audio --keyboard`
-(using `SDL_AUDIODRIVER=dummy`) was verified through one-player setup, Single
-Game start, a `Z` toss and `Space` serve swing, and a completed point (`2nd Bounce`);
-a two-player UDP loopback check verified `--dsu ... --dsu ... --dsu-gyro --nand-dir`
-through pairing, save creation, Sports Menu, and Player Select. Physical speaker
-output and physical LAN smartphone pairing have not yet been tested on hardware.
+as `WiiMoteDSU` or iOS `DSU Controller`, mapping Cross/Square/Triangle/Circle to
+`A`/`B`/`1`/`2`, Share/Options/PS to `-`/`+`/Home, D-pad, touchpad or Right Stick
+to sensor-bar pointer coordinates, and converting DS4-frame IMU accelerometer G
+values `(ax, az, -ay)` to Wii Remote HID bytes (player 1 can be combined with
+`--keyboard`). Pass `--dsu-gyro` to integrate DSU pitch/yaw gyro degrees/s into
+virtual IR cursor coordinates without wall-clamp drift (`L3`/`R3`, `1+2`, `-++`,
+or hold/double-tap `-` recenters). Live testing with an iPhone on LAN (`slot 1`)
+verified Title `A+B`, real `RPSports.dat` save creation, Sports Menu, Player
+Select, and Tennis with speaker audio; note iOS Wi-Fi DSU packet bursts
+(`~35 Hz`) are less responsive for fast swings than real Wii Remotes.
 
 On the first-run dialogs, choose **No** to creating a save and **Yes** to
 continuing without one—or pass `--nand-dir PATH` (such as

@@ -68,6 +68,13 @@ public:
         SetRemotePointer(0u, center_x, center_y, visible);
     }
     void SetRemotePointer(size_t slot, uint16_t center_x, uint16_t center_y, bool visible);
+    // Replace synthetic two-dot IR with raw 12-byte Extended IR camera data from a real
+    // Wii Remote (4 blobs x 3 bytes, unused slots 0xFF).
+    void SetRemoteRawIr(size_t slot, std::span<const uint8_t> raw_ir12);
+    // Queue a chronological HID input sample (buttons, 8-bit XYZ accel, optional 12-byte IR)
+    // so 100 Hz hardware reports preserve full swing waveforms across retrace frames.
+    void PushRemoteInputSample(size_t slot, uint16_t buttons, std::array<uint8_t, 3> accel,
+                               std::span<const uint8_t> raw_ir12 = {});
     // Raw 8-bit accelerometer samples (0x80 = 0G, 0x9A = +1G). Requests a sample on
     // the IOS pump thread in accelerometer report modes (0x31 or 0x33).
     void SetRemoteAccel(uint8_t x, uint8_t y, uint8_t z) { SetRemoteAccel(0u, x, y, z); }
@@ -129,13 +136,26 @@ private:
         bool visible = false;
     };
 
+    struct RemoteInputSample {
+        uint16_t buttons = 0;
+        std::array<uint8_t, 3> accel{0x80u, 0x80u, 0x9Au};
+        std::array<uint8_t, 12> raw_ir{
+            0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu,
+            0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu};
+        bool has_raw_ir = false;
+    };
+
     struct RemoteState {
         std::array<RemoteChannel, 2> channels{{{0x11u, 0x40u}, {0x13u, 0x41u}}};
         std::array<uint8_t, 0x1700> eeprom{};
         std::array<uint8_t, 16> key{};
         std::array<uint8_t, 6> address{};
         std::vector<uint8_t> l2cap_frame;
+        std::deque<RemoteInputSample> pending_samples;
         RemotePointer pointer{};
+        std::array<uint8_t, 12> raw_ir{
+            0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu,
+            0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu};
         std::array<uint8_t, 3> accel{0x80u, 0x80u, 0x9Au};
         uint16_t handle = 0x000Bu;
         uint16_t read_address = 0;
@@ -155,6 +175,7 @@ private:
         bool auth_pending = false;
         bool pin_pending = false;
         bool report_requested = false;
+        bool use_raw_ir = false;
     };
 
     static std::array<uint8_t, 6> RemoteAddress(size_t slot) noexcept;
