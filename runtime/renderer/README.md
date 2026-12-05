@@ -14,21 +14,26 @@ build="$PWD/work/rspe01_01/renderer-build"
 cmake -S runtime/renderer -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build "$build" --target aurora-smoke --parallel
 SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
-  timeout -k 2s 25s xvfb-run -a -s '-screen 0 800x600x24 -nolisten tcp' \
+  timeout -k 2s 100s xvfb-run -a -s '-screen 0 800x600x24 -nolisten tcp' \
   "$build/aurora-smoke" "$build/smoke-output"
 ```
 
-The fixture draws a red triangle in one host frame, then sends a raw BP
+The fixture draws a red triangle in an unpresented host frame, then sends a raw BP
 display-copy trigger at the start of the next frame before drawing a green
-triangle. Only the red triangle should reach the screen. The X11 pixel
+triangle. Both recordings finish offscreen. A third frame presents the
+retained XFB, which must still contain the red triangle. The X11 pixel
 check verifies both that host frame start preserves the EFB and that the
 window displays the copied XFB, not the later EFB. The capture is written
 to `smoke-output/aurora-smoke.png`. No game data is used.
 
-The renderer applies four patches to a build-tree copy of the pinned Aurora
+The renderer applies five patches to a build-tree copy of the pinned Aurora
 source without changing the checkout. `aurora-preserve-efb.patch` preserves
-guest EFB contents across host frames. `aurora-storage-budget.patch` raises
-the per-frame GX storage budget to 128 MiB as headroom alongside per-slot
+guest EFB contents across host frames. `aurora-skip-present.patch` submits
+GX work offscreen when the game draws another scene before VI presents.
+The pending XFB survives that submission, and the next scene gets fresh
+staging space. `aurora-storage-budget.patch` raises
+the per-frame index budget to 4 MiB for Bowling with audio and the GX
+storage budget to 128 MiB as headroom alongside per-slot
 `GX_AURORA_LOAD_ARRAYBASE` deduplication in `aurora_bridge.cpp`.
 `aurora-viewport-bias.patch` and `aurora-gx-viewport-bias.patch` align
 Aurora's viewport bias (`342.0f`) with the retail Wii SDK and Aurora's

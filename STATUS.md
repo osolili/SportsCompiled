@@ -2,6 +2,14 @@
 
 ## 2026-12-05
 
+The [Raspberry Pi 4 ARM64 build](docs/raspberry-pi-4.md) scored seven pins
+in headless Bowling on QEMU's Pi 4 Model B with Raspberry Pi OS Lite 64-bit
+(Trixie, kernel `6.18.65+rpt-rpi-v8`, 4 KiB pages). A separate headless
+Cortex-A72 user-mode run scored nine. The ARM64 graphical build scored seven
+at 640 × 480, presented the lane after scoring, and produced non-silent stereo
+audio through SDL's disk driver. That run used Mesa Venus and the development
+PC's GPU. Physical Pi frame times and speaker output still require hardware.
+
 The [Bowling roll check](docs/startup-probe.md#check-a-bowling-roll) now plays
 the first delivery through to scoring with a scripted Wii Remote. The retail
 scorecard recorded nine and six pins in two headless runs and seven pins in
@@ -86,8 +94,8 @@ boot 2.
 
 1. Test real Wii Remote / Wii Remote Plus (`--wiimote`) + USB IR sensor bar
    across 1P–2P Tennis, Baseball, Bowling, and Golf on desktop Linux.
-2. Build and tune Raspberry Pi 5 (Linux ARM64) Vulkan presentation & frame
-   pacing across Tennis, Bowling, Baseball, and Golf.
+2. Measure Raspberry Pi 4 Vulkan presentation and frame pacing on physical
+   hardware, starting with Bowling at 640 × 480.
 3. Add clean ALSA/PipeWire detection hints so fresh Aurora CMake builds without
    `-dev` packages enable desktop audio out of the box.
 4. Continue lifting / optimizing hot gameplay paths and optionally add Nunchuk

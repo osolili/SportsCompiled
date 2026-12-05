@@ -65,7 +65,7 @@ file(COPY "${SPORTS_AURORA_SOURCE_DIR}/CMakeLists.txt"
           "${SPORTS_AURORA_SOURCE_DIR}/cmake" "${SPORTS_AURORA_SOURCE_DIR}/extern"
           "${SPORTS_AURORA_SOURCE_DIR}/include" "${SPORTS_AURORA_SOURCE_DIR}/lib"
      DESTINATION "${aurora_overlay}"
-     PATTERN "recording.cpp" EXCLUDE PATTERN "resources.hpp" EXCLUDE
+     PATTERN "aurora.cpp" EXCLUDE PATTERN "recording.cpp" EXCLUDE PATTERN "resources.hpp" EXCLUDE
      PATTERN "gx/regs.cpp" EXCLUDE PATTERN "dolphin/gx/GXTransform.cpp" EXCLUDE)
 
 function(sports_patch_aurora relpath patch_name)
@@ -89,6 +89,7 @@ function(sports_patch_aurora relpath patch_name)
     file(COPY_FILE "${scratch}/${file}" "${aurora_overlay}/lib/${relpath}" ONLY_IF_DIFFERENT)
 endfunction()
 
+sports_patch_aurora(aurora.cpp aurora-skip-present.patch)
 sports_patch_aurora(gfx/recording.cpp aurora-preserve-efb.patch)
 sports_patch_aurora(gfx/resources.hpp aurora-storage-budget.patch)
 sports_patch_aurora(gx/regs.cpp aurora-viewport-bias.patch)

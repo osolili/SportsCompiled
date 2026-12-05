@@ -12,6 +12,7 @@ void StopAurora();
 void SubmitAuroraPacket(std::span<const uint8_t> packet, void* gx);
 void SetAuroraTextureCopyDestination(uint32_t width, uint32_t height, uint32_t format, bool mipmap);
 enum class DrawnScene { None, Title, SportsMenu, PlayerSelect, Tennis, TennisMatch, BowlingRoll };
+void PrepareAuroraSceneDraw();
 void MarkAuroraSceneDraw(DrawnScene scene);
 
 struct Presentation {
@@ -23,7 +24,7 @@ struct Presentation {
 
 // Aurora holds one display-copy texture. Present only once VI has committed
 // the corresponding guest XFB, never merely because the guest issued a draw.
-Presentation PresentAuroraXfb(uint32_t current_xfb, bool output_enabled);
+Presentation PresentAuroraXfb(uint32_t current_xfb, bool output_enabled, uint32_t worker_timeout_us);
 
 struct AuroraRemoteInput {
     uint16_t buttons = 0;

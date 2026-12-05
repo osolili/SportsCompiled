@@ -1,0 +1,63 @@
+--- a/aurora.cpp
++++ b/aurora.cpp
+@@ -486,7 +486,7 @@
+
+ bool begin_frame() noexcept { return begin_frame_window() && begin_frame_gx(); }
+
+-void end_frame_gx(imgui::DrawData imguiDrawData) noexcept {
++void end_frame_gx(imgui::DrawData imguiDrawData, bool showFrame = true) noexcept {
+   ZoneScoped;
+ #ifdef AURORA_ENABLE_GX
+   gx::flush_texture_destructions();
+@@ -507,3 +507,3 @@
+   }
+-  gx::g_gxState.displayCopyProduced = false;
++  if (showFrame) gx::g_gxState.displayCopyProduced = false;
+   const auto surfaceWidth = webgpu::g_graphicsConfig.surfaceConfiguration.width;
+@@ -529,7 +529,7 @@
+   const bool black = video::is_black();
+   const float brightness = video::brightness();
+   const bool metalfxEnabled = g_metalfxRequested.load();
+-  gfx::end_frame([black, brightness, metalfxEnabled, rmlBindGroup = std::move(rmlBindGroup), rmlOverlay, viewport, presentSource,
++  gfx::end_frame([showFrame, black, brightness, metalfxEnabled, rmlBindGroup = std::move(rmlBindGroup), rmlOverlay, viewport, presentSource,
+                   displayCopy = std::move(displayCopy), schedule,
+                   imguiDrawData = std::move(imguiDrawData)](
+                      wgpu::CommandEncoder& encoder, std::vector<gfx::AfterSubmitCallback> afterSubmitCallbacks,
+@@ -739,7 +739,7 @@
+     // slot k of N+1 goes out at base + k * interval / (N + 1), the native frame last.
+     // A display no faster than the native frame rate cannot show them, so present native frames right away.
+     const uint32_t slots =
+-        gfx::presentation::display_shows_interpolation(schedule.intervalNanos) ? replay.slots : 0;
++        showFrame && gfx::presentation::display_shows_interpolation(schedule.intervalNanos) ? replay.slots : 0;
+     const uint32_t groupSize = slots + 1;
+     const auto deadline = [&](uint32_t slot) -> uint64_t {
+       return slots != 0 && schedule.baseNanos != 0 && schedule.intervalNanos != 0
+@@ -770,7 +770,7 @@
+     const bool steadyNative = slots == 0 && gx::frame_interpolation_fps() == 0 && schedule.intervalNanos != 0;
+     const uint64_t nativeDeadline =
+         slots != 0 ? deadline(slots) : (steadyNative ? gfx::presentation::native_present_deadline(schedule) : 0);
+-    present(encoder, true, admit(nativeDeadline), nativeDeadline, steadyNative);
++    present(encoder, true, showFrame && admit(nativeDeadline), nativeDeadline, steadyNative);
+
+     for (auto& callback : afterSubmitCallbacks) {
+       if (callback) {
+@@ -801,9 +801,9 @@
+ #endif
+ }
+
+-void end_frame() noexcept {
+-#ifdef AURORA_ENABLE_GX
+-  end_frame_gx(imgui::freeze());
++void end_frame(bool showFrame = true) noexcept {
++#ifdef AURORA_ENABLE_GX
++  end_frame_gx(imgui::freeze(), showFrame);
+ #endif
+ }
+ } // namespace
+@@ -825,5 +825,6 @@
+ bool aurora_begin_frame() { return aurora::begin_frame(); }
+
+ void aurora_end_frame() { aurora::end_frame(); }
++extern "C" void aurora_end_frame_without_present() { aurora::end_frame(false); }
+
+ bool aurora_begin_frame_window() { return aurora::begin_frame_window(); }

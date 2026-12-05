@@ -129,11 +129,9 @@ and loopback UDP handshake checks verify DSU button, pointer, and
 accelerometer translation; live physical phone Wi-Fi pairing and physical
 speaker output during gameplay still require manual hardware testing.
 
-## Raspberry Pi 5 stretch goal
+## Raspberry Pi 4
 
-Keep x86-64 Linux as the primary development target through the first
-playable Tennis match. For Raspberry Pi 5, first bring up the headless
-probe on 64-bit ARM Linux, then measure that same match at 480p with
-hardware rendering. Building the ARM64 executable and sustaining full
-game speed are separate milestones. A self-contained TV setup with
-phone controllers on local Wi-Fi is a stretch goal, not current support.
+The [ARM64 port](raspberry-pi-4.md) targets the Pi 4 with 64-bit Raspberry
+Pi OS. The hardware milestone is a scored Bowling roll at 640 × 480 using
+the Pi's Vulkan driver, with audio and measured frame intervals. A TV setup
+with phone controllers on local Wi-Fi remains a stretch goal.

@@ -6,28 +6,44 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 check=false
 all_functions=false
 aurora_build=
+static_link=false
+target_flags=()
 while (( $# )); do
     case $1 in
         --check) check=true; shift ;;
         --all-functions) all_functions=true; shift ;;
+        --static) static_link=true; shift ;;
+        --target)
+            target_flags=("--target=${2:?--target requires a Clang target triple}")
+            shift 2 ;;
         --aurora-build)
             aurora_build=${2:?--aurora-build requires a configured runtime/renderer CMake directory}
             shift 2 ;;
-        *) printf 'Usage: %s [--check] [--all-functions] [--aurora-build PATH]\n' "$0" >&2; exit 2 ;;
+        *) printf 'Usage: %s [--check] [--all-functions] [--target TRIPLE] [--static] [--aurora-build PATH]\n' "$0" >&2; exit 2 ;;
     esac
 done
 
-if [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
-    printf '%s\n' 'The startup probe currently targets Linux x86-64.' >&2
+if [[ $(uname -s) != Linux ]]; then
+    printf '%s\n' 'Build the startup probe on Linux.' >&2
     exit 2
 fi
 
 cxx=${CXX:-clang++}
+target=$("$cxx" "${target_flags[@]}" -dumpmachine)
+output=work/rspe01_01/native-probe
+case "$target" in
+    aarch64*-linux-gnu*) cpu_flag=-mcpu=cortex-a72; output+=-aarch64 ;;
+    x86_64*-linux-gnu*) cpu_flag=-march=x86-64-v3 ;;
+    *) printf 'Unsupported compiler target: %s\n' "$target" >&2; exit 2 ;;
+esac
+if $static_link && [[ -n $aurora_build ]]; then
+    printf '%s\n' '--static is for the headless executable.' >&2
+    exit 2
+fi
 upstream=third_party/wiicompiled
 runtime="$upstream/runtime"
 probe=runtime/startup_probe
 generated=work/rspe01_01/mapped
-output=work/rspe01_01/native-probe
 
 expected=$(python3 -c 'import configparser; c = configparser.ConfigParser(); c.read("deps.lock"); print(c["wiicompiled"]["commit"])')
 actual=$(git -C "$upstream" rev-parse --verify HEAD 2>/dev/null || true)
@@ -41,7 +57,7 @@ if [[ ! -s "$generated/data_sections_init_blobs.S" ]]; then
     exit 2
 fi
 
-flags=(-std=c++20 -O1 -march=x86-64-v3 -fno-fast-math -ffp-contract=off
+flags=("${target_flags[@]}" -std=c++20 -O1 "$cpu_flag" -fno-fast-math -ffp-contract=off
        -ffunction-sections -fdata-sections -Iruntime "-I$runtime/include"
        "-I$runtime/third_party/libco")
 if [[ -n ${GCC_INSTALL_DIR:-} ]]; then
@@ -106,13 +122,14 @@ else
     done < "$probe/guest_functions.inc"
 fi
 
+export SPORTS_BUILD_CACHE_DIR=""
 if [[ -n $aurora_build ]]; then
     if [[ ! -f $aurora_build/CMakeCache.txt ]]; then
         printf '%s\n' 'Configure runtime/renderer with CMake before passing --aurora-build.' >&2
         exit 2
     fi
     mkdir -p "$output/aurora-cache"
-    export SPORTS_AURORA_CACHE_DIR="$PWD/$output/aurora-cache"
+    SPORTS_BUILD_CACHE_DIR="$PWD/$output/aurora-cache"
 fi
 
 flags_stamp="$output/obj/flags.stamp"
@@ -146,7 +163,7 @@ for src in "${sources[@]}"; do
         if [[ $src == runtime/startup_probe/probe.cpp ]]; then
             probe_suffix=""
             $all_functions && probe_suffix+=".all"
-            [[ -n ${SPORTS_AURORA_CACHE_DIR:-} ]] && probe_suffix+=".aurora"
+            [[ -n $SPORTS_BUILD_CACHE_DIR ]] && probe_suffix+=".aurora"
             obj=${obj%.o}${probe_suffix}.o
         fi
         objects+=("$obj")
@@ -155,7 +172,8 @@ for src in "${sources[@]}"; do
 done
 
 if (( ${#compile_jobs[@]} > 0 )); then
-    jobs=$(nproc 2>/dev/null || echo 4)
+    jobs=${JOBS:-$(nproc)}
+    [[ $jobs =~ ^[1-9][0-9]*$ ]] || { echo "JOBS must be a positive integer." >&2; exit 2; }
     export SPORTS_ALL_FUNCTIONS_INC=""
     $all_functions && export SPORTS_ALL_FUNCTIONS_INC="$all_inc"
     export SPORTS_SHARD_INCLUDE="$PWD/$generated/build_shards/base_common"
@@ -164,30 +182,37 @@ if (( ${#compile_jobs[@]} > 0 )); then
         src=${@: -2:1}
         obj=${@: -1:1}
         flags=("${@:1:$#-2}")
-        if [[ $src == *.S ]]; then
-            "$cxx" -c "$src" -o "$obj"
-        elif [[ $src == *.c ]]; then
+        if [[ $src == *.c ]]; then
             c_flags=()
             for f in "${flags[@]}"; do
                 [[ $f == -std=* ]] || c_flags+=("$f")
             done
             "$cxx" -x c -std=c11 "${c_flags[@]}" -c "$src" -o "$obj"
+        elif [[ $src == *.S ]]; then
+            asm_flags=()
+            for f in "${flags[@]}"; do
+                [[ $f != --target=* ]] || asm_flags+=("$f")
+            done
+            "$cxx" "${asm_flags[@]}" -c "$src" -o "$obj"
         else
             if [[ $src == */build_shards/base_common/* ]]; then
                 flags+=("-I$SPORTS_SHARD_INCLUDE")
             fi
             if [[ $src == runtime/startup_probe/probe.cpp ]]; then
                 [[ -n ${SPORTS_ALL_FUNCTIONS_INC:-} ]] && flags+=("-DSPORTS_GUEST_FUNCTIONS_INC=\"$SPORTS_ALL_FUNCTIONS_INC\"")
-                [[ -n ${SPORTS_AURORA_CACHE_DIR:-} ]] && flags+=(-DSPORTS_ENABLE_AURORA "-DSPORTS_AURORA_CACHE_DIR=\"$SPORTS_AURORA_CACHE_DIR\"")
+                [[ -n $SPORTS_BUILD_CACHE_DIR ]] && flags+=(-DSPORTS_ENABLE_AURORA "-DSPORTS_AURORA_CACHE_DIR=\"$SPORTS_BUILD_CACHE_DIR\"")
             fi
             "$cxx" "${flags[@]}" -c "$src" -o "$obj"
         fi
     ' _ "$cxx" "${flags[@]}"
 fi
 
-link_flags=(-Wl,--gc-sections,-z,noexecstack)
+link_flags=("${target_flags[@]}" -Wl,--gc-sections,-z,noexecstack)
 if [[ -n ${GCC_INSTALL_DIR:-} ]]; then
     link_flags+=("--gcc-install-dir=$GCC_INSTALL_DIR")
+fi
+if $static_link; then
+    link_flags+=(-static)
 fi
 if [[ -n $aurora_build ]]; then
     object_list="$PWD/$output/obj/aurora-objects.txt"
@@ -208,7 +233,13 @@ printf 'Built %s\n' "$executable"
 if $check; then
     trace="$output/check.log"
     status=0
-    timeout 15s "$executable" > "$trace" 2>&1 || status=$?
+    runner=()
+    check_timeout=15s
+    if [[ $target == aarch64* && $(uname -m) != aarch64 ]]; then
+        runner=("${QEMU_AARCH64:-qemu-aarch64}" -cpu cortex-a72)
+        check_timeout=60s
+    fi
+    timeout "$check_timeout" "${runner[@]}" "$executable" > "$trace" 2>&1 || status=$?
     if [[ $status != 20 ]] ||
         ! grep -Fxq '[probe] entering translated Wii Sports startup at 0x80006124' "$trace" ||
         ! grep -Fxq '[probe] entering translated mainLoop at 0x801838f8' "$trace" ||

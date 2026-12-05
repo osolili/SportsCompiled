@@ -99,12 +99,17 @@ void ViHle::InvokeWaitForRetrace(CpuContext* ctx) {
     if (run_queue_bits != 0u) {
         // Yield the caller onto __VIRetraceQueue so runnable worker threads
         // (e.g. EGG::TaskThread) execute during VBlank wait and wake on retrace.
+        const uint32_t before = MemoryInline::Read32Slow(r13 - 25252u);
         const uint32_t saved_msr = ctx->msr;
         ctx->msr = saved_msr & ~0x8000u;
         ctx->gpr[3] = r13 - 25288u;
         InvokeDirectCpu<kAddrSleepThread>(ctx);
         ctx->msr = (ctx->msr & ~0x8000u) | (saved_msr & 0x8000u);
-        return;
+        // A DSP interrupt or IOS callback can also finish the cooperative
+        // sleep. The SDK wait only completes once the retrace count changes.
+        if (MemoryInline::Read32Slow(r13 - 25252u) != before) {
+            return;
+        }
     }
     PumpBoundRetrace(ctx);
 }

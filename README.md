@@ -4,6 +4,8 @@ A native PC port of Wii Sports, built with static recompilation.
 
 The first target is Wii Sports USA Revision 1 (`RSPE01_01`) on Linux x86-64. The native probe completes a scripted one-player Tennis Single Game, scores a scripted Bowling roll, and reaches the Baseball and Golf scenes. You supply your own disc dump. Nintendo code, extracted assets, and disc images stay on your machine.
 
+The [Raspberry Pi 4 guide](docs/raspberry-pi-4.md) covers the ARM64 build and the Bowling check on 64-bit Raspberry Pi OS.
+
 To try the port without a controller, follow the [local build instructions](docs/port-plan.md#reproduce-the-local-translation), then use the [keyboard and mouse controls](docs/startup-probe.md#use-real-wii-remotes-desktop-and-phone-dsu-controls) or run a [scripted Bowling roll](docs/startup-probe.md#check-a-bowling-roll). See [STATUS.md](STATUS.md) for tested milestones.
 
 ## What is committed

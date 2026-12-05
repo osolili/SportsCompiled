@@ -14,6 +14,8 @@
 #include <cmath>
 #include <cstdio>
 
+extern "C" void aurora_end_frame_without_present();
+
 // Pinned Aurora's GXGeometry.cpp exposes a verbatim FIFO append. The public
 // GXCallDisplayList also mutates Aurora's SDK shadow state, which the guest owns.
 namespace aurora::gx::fifo {
@@ -33,6 +35,8 @@ namespace sportscompiled::probe {
 namespace {
 
 bool frame_open = false;
+bool recorded_scene = false;
+uint32_t submitted_draws = 0;
 bool preview_efb_output = false;
 DrawnScene efb_scene = DrawnScene::None;
 DrawnScene copied_scene = DrawnScene::None;
@@ -285,7 +289,22 @@ void SetAuroraTextureCopyDestination(uint32_t width, uint32_t height, uint32_t f
     tex_copy = {width, height, format, mipmap};
 }
 
+void PrepareAuroraSceneDraw() {
+    if (!frame_open || !recorded_scene) return;
+    // The previous scene rendered without a host frame boundary. Submit it
+    // before the next scene can exhaust staging. EFB and the latest XFB
+    // stay available for the guest's eventual display copy and VI handoff.
+    aurora_end_frame_without_present();
+    if (aurora_wait_for_frame_worker_for(30'000'000)) {
+        submitted_draws += aurora_get_stats()->drawCallCount;
+    }
+    bound_arrays.fill({});
+    recorded_scene = false;
+    frame_open = aurora_begin_frame();
+}
+
 void MarkAuroraSceneDraw(DrawnScene scene) {
+    recorded_scene = true;
     efb_scene = scene;
 }
 
@@ -325,14 +344,15 @@ void SubmitAuroraPacket(std::span<const uint8_t> packet, void* user) {
     Submit(packet);
 }
 
-Presentation PresentAuroraXfb(uint32_t current_xfb, bool output_enabled) {
+Presentation PresentAuroraXfb(uint32_t current_xfb, bool output_enabled, uint32_t worker_timeout_us) {
     for (const auto* event = aurora_update(); event != nullptr && event->type != AURORA_NONE;
          ++event) {
         if (event->type == AURORA_EXIT) {
             return {.quit = true};
         }
     }
-    if (!frame_open || copied_xfb == 0 || copied_xfb != (current_xfb & 0x1FFFFFFFu)) {
+    if (!frame_open) return {.quit = true};
+    if (copied_xfb == 0 || copied_xfb != (current_xfb & 0x1FFFFFFFu)) {
         return {};
     }
     AuroraPresentTiming before{}, after{};
@@ -341,9 +361,11 @@ Presentation PresentAuroraXfb(uint32_t current_xfb, bool output_enabled) {
     aurora_end_frame();
     copied_xfb = 0;
     bound_arrays.fill({});
-    const bool encoded = aurora_wait_for_frame_worker_for(100000);
+    const bool encoded = aurora_wait_for_frame_worker_for(worker_timeout_us);
     aurora_get_present_timing(&after);
-    const uint32_t draws = encoded ? aurora_get_stats()->drawCallCount : 0;
+    const uint32_t draws = encoded ? submitted_draws + aurora_get_stats()->drawCallCount : 0;
+    submitted_draws = 0;
+    recorded_scene = false;
     frame_open = aurora_begin_frame();
     return {.quit = !frame_open, .presented = encoded && after.totalPresentCount > before.totalPresentCount,
             .scene = copied_scene, .draw_calls = draws};

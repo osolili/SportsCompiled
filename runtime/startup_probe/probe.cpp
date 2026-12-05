@@ -38,6 +38,12 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#ifndef MKW_GUEST_FLAT_FIXED_PAGE_SIZE
+// The probe owns the guest mappings in place of WiiCompiled's memory runtime.
+// initialize_guest_memory checks the page size before translated code runs.
+bool GuestFlat::g_requiresCheckedAccess = false;
+#endif
+
 namespace {
 
 constexpr uint32_t kEntry = 0x80006124u;
@@ -66,6 +72,7 @@ constexpr uint32_t kRegWgPipe = 0xCC008000u;
 constexpr uint32_t kAddrEnableInterrupts = 0x800F18D4u;
 constexpr uint32_t kAddrRestoreInterrupts = 0x800F18E8u;
 constexpr uint32_t kAddrSleepThread = 0x800F5260u;
+constexpr uint32_t kAddrDspAddTask = 0x80138C10u;
 
 constexpr uint32_t kInterruptIndexDspAi = 5u;
 constexpr uint32_t kInterruptIndexDspAram = 6u;
@@ -186,6 +193,9 @@ bool IsRemoteCheckpoint() {
     return g_checkpoint == Checkpoint::RemoteButtons || IsMenuCheckpoint();
 }
 bool g_play_audio = false;
+constexpr auto kNtscFramePeriod = std::chrono::nanoseconds{16'683'333};
+constexpr auto kMaxAudioCatchup = std::chrono::nanoseconds{96'000'000};
+auto g_audio_time_available = kMaxAudioCatchup;
 bool AudioDmaEnabled() {
     return g_play_audio || g_checkpoint == Checkpoint::AudioDma || g_checkpoint == Checkpoint::TitleAudio;
 }
@@ -368,8 +378,9 @@ bool PumpAudioDma(CpuContext& cpu) {
     const bool realtime = RealtimeAudioEnabled();
     // Keep the startup and headless clocks unchanged. Live title audio must
     // keep up across frame presents; service interrupts between slices.
-    auto elapsed = std::min(duration_cast<nanoseconds>(now - last), realtime ? 96 * slice : slice);
+    auto elapsed = std::min(duration_cast<nanoseconds>(now - last), realtime ? g_audio_time_available : slice);
     last = now;
+    if (realtime) g_audio_time_available -= elapsed;
     advancing = true;
     bool dispatched = false;
     while (elapsed > nanoseconds::zero()) {
@@ -459,6 +470,10 @@ bool map_aliased_ram(const char* name, size_t size, const uint32_t* bases, size_
 }
 
 bool initialize_guest_memory() {
+    if (::sysconf(_SC_PAGESIZE) != static_cast<long>(GuestFlat::kGuestPageSize)) {
+        std::fprintf(stderr, "[probe] guest memory requires 4 KiB host pages\n");
+        return false;
+    }
     // Reserve without replacing any existing host mapping; only guest RAM
     // becomes accessible. MMIO and out-of-range RAM remain guard pages.
     if (::mmap(reinterpret_cast<void*>(kFlatBase), GuestFlat::kGuestSpaceSize,
@@ -538,6 +553,10 @@ void WrapMeasureEndFrame(CpuContext* ctx) {
     const bool from_main_loop = ctx->lr == kMainLoopEndFrameReturn;
     func_800AC038(ctx);
     if (from_main_loop) {
+        // Audio and video share the Wii clock. Accumulate a small jitter
+        // allowance, but don't generate seconds of audio interrupts while
+        // a slow host is still rendering one guest frame.
+        g_audio_time_available = std::min(kMaxAudioCatchup, g_audio_time_available + kNtscFramePeriod);
         PumpAudioDma(*ctx);
         if (g_drew_title) {
             ++g_title_frames;
@@ -1054,6 +1073,9 @@ void WrapSceneDraw(CpuContext* ctx) {
     const bool in_play = match_check && tennis_state.in_play;
     const bool bowling_scored = other_sport && g_checkpoint == Checkpoint::BowlingRoll &&
                                 DriveBowlingRoll(scene);
+#ifdef SPORTS_ENABLE_AURORA
+    if (g_render) sportscompiled::probe::PrepareAuroraSceneDraw();
+#endif
     const size_t initial_draws = g_gx.DrawCount();
     func_80185048(ctx);
     const bool drew = g_gx.DrawCount() != initial_draws;
@@ -1208,12 +1230,14 @@ void OnAuroraRetrace(CpuContext* ctx) {
     const bool output_enabled =
         (g_vi.ReadRegByOffset(sportscompiled::hw::VideoInterface::kVerticalTimingOffset) &
          sportscompiled::hw::VideoInterface::kActiveVideoLinesMask) != 0;
-    const auto result = sportscompiled::probe::PresentAuroraXfb(xfb, output_enabled);
+    // A scripted check needs the completed frame to verify its scene, even
+    // when a software Vulkan driver is still compiling a cold pipeline.
+    const auto worker_timeout_us = g_checkpoint == Checkpoint::None ? 100'000u : 30'000'000u;
+    const auto result = sportscompiled::probe::PresentAuroraXfb(xfb, output_enabled, worker_timeout_us);
     if (result.presented &&
         (g_checkpoint == Checkpoint::None || g_checkpoint == Checkpoint::TitlePlayback)) {
         // WrapSleepThread calls PumpBoundRetrace on every DVD/IOS wait, so only
         // real presented frames advance the 59.94 Hz NTSC frame pacer.
-        constexpr auto kNtscFramePeriod = nanoseconds{16'683'333};
         constexpr auto kPresentLead = milliseconds{2};
         static auto next_frame_at = steady_clock::time_point::min();
         const auto after = steady_clock::now();
@@ -1349,6 +1373,22 @@ void OnAuroraRetrace(CpuContext* ctx) {
             std::_Exit(0);
         }
     }
+    if (presented && g_checkpoint == Checkpoint::BowlingRoll && g_entered_other_sport != 0 &&
+        (result.scene == DrawnScene::Tennis || result.scene == DrawnScene::BowlingRoll)) {
+        static steady_clock::time_point previous{};
+        static std::vector<double> intervals_ms;
+        const auto now = steady_clock::now();
+        if (previous != steady_clock::time_point{}) {
+            intervals_ms.push_back(duration<double, std::milli>(now - previous).count());
+        }
+        previous = now;
+        if (result.scene == DrawnScene::BowlingRoll && !intervals_ms.empty()) {
+            std::sort(intervals_ms.begin(), intervals_ms.end());
+            const auto n = intervals_ms.size();
+            std::fprintf(stderr, "[probe] Bowling present intervals (%zu): p50 %.1f ms, p95 %.1f ms\n",
+                         n, intervals_ms[(n - 1) / 2], intervals_ms[n - 1 - n / 20]);
+        }
+    }
     if (presented && result.scene == DrawnScene::BowlingRoll) {
         std::fprintf(stderr, "[probe] presented Bowling after the first roll (%u Aurora draw calls)\n",
                      result.draw_calls);
@@ -1428,6 +1468,13 @@ void WrapEnableInterrupts(CpuContext* ctx) {
 
 void WrapRestoreInterrupts(CpuContext* ctx) {
     func_800F18E8(ctx);
+    DispatchPendingInterrupts(*ctx);
+}
+
+void WrapDspAddTask(CpuContext* ctx) {
+    func_80138C10(ctx);
+    // AX polls its init flag immediately after submitting the boot task.
+    // Service the DSP reply even if another PI source already held IRQ high.
     DispatchPendingInterrupts(*ctx);
 }
 
@@ -1530,6 +1577,11 @@ const TranslatedFunctionInfo* TranslatedFunctionRegistry::FindByAddressPtrSlow(u
         sleep_thread_entry =
             TranslatedFunctionInfo{.address = address, .rawCpuInvoker = &WrapSleepThread};
         return &sleep_thread_entry;
+    }
+    if (address == kAddrDspAddTask) {
+        static const TranslatedFunctionInfo entry{
+            .address = kAddrDspAddTask, .rawCpuInvoker = &WrapDspAddTask};
+        return &entry;
     }
     auto* hle = sportscompiled::hle::ExiHle::LookupHandler(address);
     if (hle == nullptr) {
@@ -2117,7 +2169,12 @@ int main(int argc, char** argv) {
     sportscompiled::hle::ViHle::Bind(&g_vi_hle);
 #ifdef SPORTS_ENABLE_AURORA
     if (g_render) {
-        if (!sportscompiled::probe::StartAurora(argv[0], SPORTS_AURORA_CACHE_DIR, g_preview_efb)) {
+        const char* cache_dir = std::getenv("SPORTS_AURORA_CACHE_DIR");
+        if (cache_dir == nullptr && ::access(SPORTS_AURORA_CACHE_DIR, W_OK) == 0) {
+            cache_dir = SPORTS_AURORA_CACHE_DIR;
+        }
+        // With no local build cache, Aurora uses SDL's per-user directory.
+        if (!sportscompiled::probe::StartAurora(argv[0], cache_dir, g_preview_efb)) {
             return 2;
         }
         if (g_play_audio && !sportscompiled::probe::StartHostAudio()) {

@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+extern "C" void aurora_end_frame_without_present();
+
 // The pinned Aurora exports this entry point but does not publish a header
 // declaration. It appends bytes unchanged, with no host GX state flush.
 namespace aurora::gx::fifo {
@@ -188,7 +190,8 @@ int run(int argc, char** argv, const std::filesystem::path& output) {
     const auto second = copy_then_draw_stream();
     bool configured = false;
     bool copy_frame = false;
-    const auto deadline = SDL_GetTicks() + 10'000;
+    // A cold software Vulkan pipeline can take several seconds under QEMU.
+    const auto deadline = SDL_GetTicks() + 60'000;
     Image last_image{nullptr, destroy_image};
     while (SDL_GetTicks() < deadline) {
         for (auto event = aurora_update(); event && event->type != AURORA_NONE; ++event) {
@@ -211,8 +214,10 @@ int run(int argc, char** argv, const std::filesystem::path& output) {
         const auto& bytes = copy_frame ? second : first;
         aurora::gx::fifo::write_raw_draw_data(bytes.data(), static_cast<uint32_t>(bytes.size()));
         aurora::video::set_black(!copy_frame);  // Only the copied frame can show red.
-        aurora_end_frame();
-        if (!aurora_wait_for_frame_worker_for(2'000'000)) {
+        AuroraPresentTiming before{};
+        aurora_get_present_timing(&before);
+        aurora_end_frame_without_present();
+        if (!aurora_wait_for_frame_worker_for(30'000'000)) {
             std::fputs("Aurora render worker did not finish in time.\n", stderr);
             return 1;
         }
@@ -220,14 +225,26 @@ int run(int argc, char** argv, const std::filesystem::path& output) {
         AuroraPresentTiming timing{};
         aurora_get_present_timing(&timing);
         const auto draws = aurora_get_stats()->drawCallCount;
-        if (copy_frame && draws > 0 && timing.totalPresentCount >= 2) {
+        if (timing.totalPresentCount != before.totalPresentCount) {
+            std::fputs("An unselected frame reached the window.\n", stderr);
+            return 1;
+        }
+        if (copy_frame) {
+            // VI selects the red XFB one host frame after its copy. By now
+            // the EFB contains the green triangle.
+            if (!aurora_begin_frame()) return 1;
+            aurora_end_frame();
+            if (!aurora_wait_for_frame_worker_for(30'000'000)) return 1;
+            aurora_get_present_timing(&timing);
+        }
+        if (copy_frame && draws > 0 && timing.totalPresentCount > before.totalPresentCount) {
             last_image = capture_window(display.get(), window);
             if (last_image && matches_fixture(*last_image)) {
                 const auto screenshot = (output / "aurora-smoke.png").string();
                 if (!write_screenshot(*last_image, screenshot)) {
                     return 1;
                 }
-                std::printf("Aurora GX smoke passed: %u GX draws, %llu presents; %s\n", draws,
+                std::printf("Aurora GX smoke passed: %u GX draws, frames presented %llu; %s\n", draws,
                             static_cast<unsigned long long>(timing.totalPresentCount), screenshot.c_str());
                 return 0;
             }

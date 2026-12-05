@@ -9,7 +9,8 @@ it does not render graphics, output audio, or accept player input.
 ## Run the checkpoint
 
 Complete the [translation and data initializer steps](port-plan.md) first.
-The CMake graph is not needed for this probe. Use a Linux x86-64-v3 host
+For Raspberry Pi 4, use the [ARM64 instructions](raspberry-pi-4.md).
+For the desktop headless build, use a Linux x86-64-v3 host
 with Clang, a C++20 standard library, and a linker. Tested with Clang 21
 and libstdc++ 15.
 
