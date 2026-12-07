@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1272,20 +1273,10 @@ void OnAuroraRetrace(CpuContext* ctx) {
                 if (polled) {
                     for (const auto& sample : samples) {
                         const uint16_t buttons = sample.buttons | remote.buttons;
-                        if (sample.has_ir && sample.ir_visible) {
-                            g_ios_kernel.PushRemoteInputSample(
-                                slot, buttons, sample.accel, sample.raw_ir);
-                        } else {
-                            g_ios_kernel.SetRemoteButtons(slot, buttons);
-                            g_ios_kernel.SetRemoteAccel(
-                                slot, sample.accel[0], sample.accel[1], sample.accel[2]);
-                            if (use_keyboard && remote.pointing) {
-                                g_ios_kernel.SetRemotePointer(
-                                    slot, remote.camera_x, remote.camera_y, true);
-                            } else {
-                                g_ios_kernel.SetRemoteRawIr(slot, sample.raw_ir);
-                            }
-                        }
+                        const auto ir = !sample.ir_visible && use_keyboard && remote.pointing
+                            ? sportscompiled::hle::BtHciDevice::EncodePointerIr(remote.camera_x, remote.camera_y, true)
+                            : sample.raw_ir;
+                        g_ios_kernel.PushRemoteInputSample(slot, buttons, sample.accel, ir);
                     }
                     continue;
                 }
@@ -1373,21 +1364,29 @@ void OnAuroraRetrace(CpuContext* ctx) {
             std::_Exit(0);
         }
     }
-    if (presented && g_checkpoint == Checkpoint::BowlingRoll && g_entered_other_sport != 0 &&
-        (result.scene == DrawnScene::Tennis || result.scene == DrawnScene::BowlingRoll)) {
-        static steady_clock::time_point previous{};
-        static std::vector<double> intervals_ms;
+    const bool bowling_frame = g_checkpoint == Checkpoint::BowlingRoll && g_entered_other_sport != 0 &&
+        (result.scene == DrawnScene::Tennis || result.scene == DrawnScene::BowlingRoll);
+    const bool tennis_frame = g_checkpoint == Checkpoint::TennisGame && result.scene == DrawnScene::TennisMatch;
+    static steady_clock::time_point previous_present{};
+    static std::vector<double> intervals_ms;
+    if (presented && (bowling_frame || tennis_frame)) {
         const auto now = steady_clock::now();
-        if (previous != steady_clock::time_point{}) {
-            intervals_ms.push_back(duration<double, std::milli>(now - previous).count());
+        if (previous_present != steady_clock::time_point{}) {
+            intervals_ms.push_back(duration<double, std::milli>(now - previous_present).count());
         }
-        previous = now;
-        if (result.scene == DrawnScene::BowlingRoll && !intervals_ms.empty()) {
-            std::sort(intervals_ms.begin(), intervals_ms.end());
-            const auto n = intervals_ms.size();
-            std::fprintf(stderr, "[probe] Bowling present intervals (%zu): p50 %.1f ms, p95 %.1f ms\n",
-                         n, intervals_ms[(n - 1) / 2], intervals_ms[n - 1 - n / 20]);
-        }
+        previous_present = now;
+    } else if (presented) {
+        previous_present = {};
+    }
+    const bool tennis_results = g_checkpoint == Checkpoint::TennisGame && g_tennis_game_finished &&
+                                result.scene == DrawnScene::Tennis;
+    if (presented && (result.scene == DrawnScene::BowlingRoll || tennis_results) && !intervals_ms.empty()) {
+        std::sort(intervals_ms.begin(), intervals_ms.end());
+        const auto n = intervals_ms.size();
+        std::fprintf(stderr, "[probe] %s present intervals (%zu): p50 %.1f ms, p95 %.1f ms\n",
+                     tennis_results ? "Tennis" : "Bowling", n, intervals_ms[(n - 1) / 2],
+                     intervals_ms[n - 1 - n / 20]);
+        intervals_ms.clear();
     }
     if (presented && result.scene == DrawnScene::BowlingRoll) {
         std::fprintf(stderr, "[probe] presented Bowling after the first roll (%u Aurora draw calls)\n",
@@ -1962,9 +1961,72 @@ bool ReadExtractedDisc(uint64_t offset, std::span<uint8_t> out, void* user_data)
     return true;
 }
 
+int CheckWiimote(std::string_view spec) {
+    using namespace sportscompiled::probe;
+    using namespace std::chrono;
+    WiimoteClient client;
+    if (!client.Open(spec, 0)) {
+        std::fprintf(stderr, "[wiimote] could not open '%.*s' (expected auto, hidraw path, or Bluetooth MAC)\n",
+                     static_cast<int>(spec.size()), spec.data());
+        return 2;
+    }
+    std::fputs("[wiimote] Aim at the powered sensor bar, press A+B together, then tilt the remote.\n", stderr);
+    bool connected = false, buttons = false, two_dots = false, motion = false;
+    std::optional<RemoteAccel> baseline;
+    std::vector<WiimoteSample> samples;
+    const auto deadline = steady_clock::now() + seconds{30};
+    while (steady_clock::now() < deadline) {
+        client.Poll(samples);
+        if (!client.IsConnected()) {
+            connected = buttons = two_dots = motion = false;
+            baseline.reset();
+        } else {
+            if (!connected) {
+                std::fprintf(stderr, "[wiimote] connected via %s\n", client.PeerDescription().c_str());
+                connected = true;
+            }
+            for (const auto& sample : samples) {
+                if (!buttons && (sample.buttons & kRemoteAAndB) == kRemoteAAndB) {
+                    buttons = true;
+                    std::fputs("[wiimote] A+B received\n", stderr);
+                }
+                if (!two_dots && sample.has_ir) {
+                    unsigned visible = 0;
+                    for (size_t i = 0; i < sample.raw_ir.size(); i += 3) {
+                        if (sample.raw_ir[i] != 0xFF || sample.raw_ir[i+1] != 0xFF || sample.raw_ir[i+2] != 0xFF)
+                            ++visible;
+                    }
+                    if (visible >= 2) {
+                        two_dots = true;
+                        std::fputs("[wiimote] two IR dots visible\n", stderr);
+                    }
+                }
+                if (!motion && sample.has_accel) {
+                    if (!baseline) baseline = sample.accel;
+                    for (size_t i = 0; i < sample.accel.size(); ++i) {
+                        if (std::abs(int(sample.accel[i]) - int((*baseline)[i])) >= 12) {
+                            motion = true;
+                            std::fputs("[wiimote] accelerometer changed\n", stderr);
+                            break;
+                        }
+                    }
+                }
+            }
+            if (buttons && two_dots && motion) return 0;
+        }
+        std::this_thread::sleep_for(milliseconds{5});
+    }
+    std::fprintf(stderr, "[wiimote] timed out: connected=%d A+B=%d two-IR-dots=%d motion=%d\n",
+                 connected, buttons, two_dots, motion);
+    return 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    if ((argc == 2 || argc == 3) && std::string_view(argv[1]) == "--check-wiimote") {
+        return CheckWiimote(argc == 3 ? argv[2] : "auto");
+    }
     const bool mount_disc = argc >= 3 && std::string_view(argv[1]) == "--disc-dir";
     bool valid_options = argc == 1 || (argc == 3 && mount_disc);
     auto parse_nand_flag = [&](int& i, std::string_view flag) -> bool {
@@ -2096,7 +2158,7 @@ int main(int argc, char** argv) {
         }
     }
     if (!valid_options) {
-        std::fprintf(stderr, "Usage: %s [--disc-dir PATH [--check-frame|--check-title-scene|--check-audio-dma"
+        std::fprintf(stderr, "Usage: %s --check-wiimote [auto|/dev/hidrawX|MAC]\n       %s [--disc-dir PATH [--check-frame|--check-title-scene|--check-audio-dma"
                      "|--check-title-audio WAV|--check-remote-buttons|--check-sports-menu"
                      "|--check-player-select|--check-tennis-scene|--check-tennis-swing"
                      "|--check-tennis-match|--check-tennis-serve|--check-tennis-point|--check-tennis-game"
@@ -2106,7 +2168,7 @@ int main(int argc, char** argv) {
                      "|--check-title-handoff|--check-title-playback"
 #endif
                      "]]\n",
-                     argv[0]);
+                     argv[0], argv[0]);
         return 2;
     }
     sportscompiled::hle::ExtractedDisc disc;

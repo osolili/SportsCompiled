@@ -102,6 +102,8 @@ Cemuhook DSU controllers. Interactive `--render` frames are paced to `59.94 Hz`
 
 ## Use real Wii Remotes, desktop, and phone (DSU) controls
 
+[Linux Bluetooth dependencies, pairing and the standalone controller check](wii-remotes-linux.md) cover Ubuntu and Raspberry Pi OS.
+
 ```sh
 build=work/rspe01_01/renderer-build
 "$build/startup-probe" --disc-dir work/rspe01_01/disc --render --audio --wiimote --wiimote --nand-dir work/rspe01_01/nand

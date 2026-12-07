@@ -89,22 +89,26 @@ void BtHciDevice::SetRemoteButtons(size_t slot, uint16_t buttons) {
     }
 }
 
-void BtHciDevice::SetRemotePointer(size_t slot, uint16_t center_x, uint16_t center_y, bool visible) {
-    if (!remote_enabled_ || slot >= remote_count_) {
-        return;
-    }
-    auto& remote = remotes_[slot];
-    remote.pointer = {};
-    remote.use_raw_ir = false;
+std::array<uint8_t, 12> BtHciDevice::EncodePointerIr(uint16_t center_x, uint16_t center_y, bool visible) {
+    std::array<uint8_t, 12> dots;
+    dots.fill(0xFFu);
     if (visible && center_x < kIrSensorWidth && center_y < kIrSensorHeight) {
-        // WPAD rejects raw X=1023 or Y=0, even when the dot has a valid size.
-        remote.pointer = {
-            std::clamp<uint16_t>(center_x, kIrHalfSpacing, kIrSensorWidth - 2u - kIrHalfSpacing),
-            std::max<uint16_t>(center_y, 1u), true};
+        // WPAD rejects X=1023 and Y=0. Keep both dots inside its usable range.
+        const auto x = std::clamp<uint16_t>(center_x, kIrHalfSpacing, kIrSensorWidth - 2u - kIrHalfSpacing);
+        const auto y = std::max<uint16_t>(center_y, 1u);
+        const auto write_dot = [&](size_t offset, uint16_t dot_x) {
+            dots[offset] = static_cast<uint8_t>(dot_x);
+            dots[offset + 1u] = static_cast<uint8_t>(y);
+            dots[offset + 2u] = static_cast<uint8_t>(((y >> 2u) & 0xC0u) | ((dot_x >> 4u) & 0x30u) | 4u);
+        };
+        write_dot(0u, x - kIrHalfSpacing);
+        write_dot(3u, x + kIrHalfSpacing);
     }
-    if (remote.report_mode == kIrReportMode) {
-        remote.report_requested = true;
-    }
+    return dots;
+}
+
+void BtHciDevice::SetRemotePointer(size_t slot, uint16_t center_x, uint16_t center_y, bool visible) {
+    SetRemoteRawIr(slot, EncodePointerIr(center_x, center_y, visible));
 }
 
 void BtHciDevice::SetRemoteRawIr(size_t slot, std::span<const uint8_t> raw_ir12) {
@@ -113,7 +117,6 @@ void BtHciDevice::SetRemoteRawIr(size_t slot, std::span<const uint8_t> raw_ir12)
     }
     auto& remote = remotes_[slot];
     std::copy_n(raw_ir12.data(), 12u, remote.raw_ir.begin());
-    remote.use_raw_ir = true;
     if (remote.report_mode == kIrReportMode) {
         remote.report_requested = true;
     }
@@ -132,7 +135,6 @@ void BtHciDevice::PushRemoteInputSample(size_t slot, uint16_t buttons, std::arra
         std::copy_n(raw_ir12.data(), 12u, sample.raw_ir.begin());
         sample.has_raw_ir = true;
         remote.raw_ir = sample.raw_ir;
-        remote.use_raw_ir = true;
     }
     remote.buttons = sample.buttons;
     remote.accel = sample.accel;
@@ -162,9 +164,7 @@ void BtHciDevice::ResetRemoteLink(RemoteState& remote) {
     remote.read_address = 0u;
     remote.read_remaining = 0u;
     remote.buttons = 0u;
-    remote.pointer = {};
     remote.raw_ir.fill(0xFFu);
-    remote.use_raw_ir = false;
     remote.accel = kNominalAccel;
     remote.completed_packets = 0u;
     remote.next_signal = 0u;
@@ -616,22 +616,8 @@ void BtHciDevice::PumpRemoteReports(RemoteState& remote) {
         std::array<uint8_t, 15> data{};
         std::copy(remote.accel.begin(), remote.accel.end(), data.begin());
         std::fill(data.begin() + 3, data.end(), 0xFFu);
-        const auto& pointer = remote.pointer;
         if (remote.report_mode == kIrReportMode && (remote.status_flags & kIrEnabled) != 0u) {
-            if (remote.use_raw_ir) {
-                std::copy(remote.raw_ir.begin(), remote.raw_ir.end(), data.begin() + 3);
-            } else if (pointer.visible) {
-                constexpr uint8_t kDotSize = 4u;
-                const auto write_dot = [&](size_t offset, uint16_t x) {
-                    // Extended IR: X and Y low bytes, then YYXXSSSS.
-                    data[offset] = static_cast<uint8_t>(x);
-                    data[offset + 1u] = static_cast<uint8_t>(pointer.y);
-                    data[offset + 2u] = static_cast<uint8_t>(
-                        ((pointer.y >> 2u) & 0xC0u) | ((x >> 4u) & 0x30u) | kDotSize);
-                };
-                write_dot(3u, pointer.x - kIrHalfSpacing);
-                write_dot(6u, pointer.x + kIrHalfSpacing);
-            }
+            std::copy(remote.raw_ir.begin(), remote.raw_ir.end(), data.begin() + 3);
         }
         const size_t size = remote.report_mode == kIrReportMode ? data.size() :
                             remote.report_mode == kAccelReportMode ? 3u : 0u;
@@ -928,8 +914,8 @@ void BtHciDevice::ReceiveRemoteReport(RemoteState& remote, RemoteChannel& channe
         const bool enabled = (flags & 4u) != 0u;
         const bool was_enabled = (remote.status_flags & kIrEnabled) != 0u;
         remote.status_flags = (remote.status_flags & ~kIrEnabled) | (enabled ? kIrEnabled : 0u);
-        if (enabled != was_enabled && remote.pointer.visible &&
-            remote.report_mode == kIrReportMode) {
+        if (enabled != was_enabled && remote.report_mode == kIrReportMode &&
+            std::any_of(remote.raw_ir.begin(), remote.raw_ir.end(), [](uint8_t byte) { return byte != 0xFFu; })) {
             remote.report_requested = true;
         }
         break;

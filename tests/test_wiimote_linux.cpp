@@ -93,15 +93,15 @@ int TestFailedSetupClosesDevice() {
 
 int TestInitSequence() {
     const auto hid = BuildWiimoteInitSequence(1u, false);
-    CHECK(hid.size() == 10u);
+    CHECK(hid.size() == 9u);
     CHECK((hid[0] == std::vector<uint8_t>{0x11u, 0x20u})); // Player 2 LED
-    CHECK((hid[1] == std::vector<uint8_t>{0x12u, 0x04u, 0x33u}));
-    CHECK(hid[7].size() == 22u && hid[7][0] == 0x16u && hid[7][6] == 0x03u);
+    CHECK((hid.back() == std::vector<uint8_t>{0x12u, 0x04u, 0x33u}));
+    CHECK(hid[6].size() == 22u && hid[6][0] == 0x16u && hid[6][6] == 0x03u);
 
     const auto l2cap = BuildWiimoteInitSequence(0u, true);
     CHECK(l2cap.size() == hid.size());
-    CHECK((l2cap[0] == std::vector<uint8_t>{0x52u, 0x11u, 0x10u}));
-    CHECK(l2cap[7].size() == 23u && l2cap[7][0] == 0x52u);
+    CHECK((l2cap[0] == std::vector<uint8_t>{0xA2u, 0x11u, 0x10u}));
+    CHECK(l2cap[6].size() == 23u && l2cap[6][0] == 0xA2u);
     return 0;
 }
 

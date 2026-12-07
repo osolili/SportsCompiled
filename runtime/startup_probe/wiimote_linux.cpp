@@ -237,7 +237,6 @@ std::vector<std::vector<uint8_t>> BuildWiimoteInitSequence(uint8_t player_slot,
     const uint8_t led_mask = static_cast<uint8_t>(0x10u << (player_slot & 3u));
     std::vector<std::vector<uint8_t>> seq{
         {0x11u, led_mask},
-        {0x12u, 0x04u, 0x33u}, // continuous 0x33 (buttons + accel + 12-byte extended IR)
         {0x13u, 0x04u},
         {0x1Au, 0x04u},
         MakeIrRegisterWrite(0xB00030u, {0x08u}),
@@ -245,11 +244,11 @@ std::vector<std::vector<uint8_t>> BuildWiimoteInitSequence(uint8_t player_slot,
         MakeIrRegisterWrite(0xB0001Au, {0x63u, 0x03u}),
         MakeIrRegisterWrite(0xB00033u, {0x03u}), // Extended IR mode
         MakeIrRegisterWrite(0xB00030u, {0x08u}),
-        {0x15u, 0x00u},
+        {0x12u, 0x04u, 0x33u}, // continuous buttons, acceleration and extended IR
     };
     if (include_l2cap_prefix) {
         for (auto& cmd : seq) {
-            cmd.insert(cmd.begin(), 0x52u); // HID SET_REPORT (Output)
+            cmd.insert(cmd.begin(), 0xA2u); // HID DATA (Output) on the interrupt channel, including -TR
         }
     }
     return seq;
@@ -278,7 +277,7 @@ void WiimoteClient::Close() noexcept {
 }
 
 bool WiimoteClient::SendInitSequence(bool l2cap_prefix) noexcept {
-    const int fd = l2cap_prefix ? ctrl_fd_ : hidraw_fd_;
+    const int fd = l2cap_prefix ? intr_fd_ : hidraw_fd_;
     if (fd < 0) {
         return false;
     }
@@ -300,7 +299,7 @@ bool WiimoteClient::SendInitSequence(bool l2cap_prefix) noexcept {
             return false;
         }
         // Small gap between IR camera register writes matches Wii WPAD timing.
-        if (i >= 3u) {
+        if (i >= 2u && i + 1 < cmds.size()) {
             ::usleep(10000);
         }
     }

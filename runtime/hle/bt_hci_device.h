@@ -68,6 +68,7 @@ public:
         SetRemotePointer(0u, center_x, center_y, visible);
     }
     void SetRemotePointer(size_t slot, uint16_t center_x, uint16_t center_y, bool visible);
+    static std::array<uint8_t, 12> EncodePointerIr(uint16_t center_x, uint16_t center_y, bool visible);
     // Replace synthetic two-dot IR with raw 12-byte Extended IR camera data from a real
     // Wii Remote (4 blobs x 3 bytes, unused slots 0xFF).
     void SetRemoteRawIr(size_t slot, std::span<const uint8_t> raw_ir12);
@@ -130,12 +131,6 @@ private:
         bool Ready() const noexcept { return configured_here && configured_by_guest; }
     };
 
-    struct RemotePointer {
-        uint16_t x = 0;
-        uint16_t y = 0;
-        bool visible = false;
-    };
-
     struct RemoteInputSample {
         uint16_t buttons = 0;
         std::array<uint8_t, 3> accel{0x80u, 0x80u, 0x9Au};
@@ -152,7 +147,6 @@ private:
         std::array<uint8_t, 6> address{};
         std::vector<uint8_t> l2cap_frame;
         std::deque<RemoteInputSample> pending_samples;
-        RemotePointer pointer{};
         std::array<uint8_t, 12> raw_ir{
             0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu,
             0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu};
@@ -175,7 +169,6 @@ private:
         bool auth_pending = false;
         bool pin_pending = false;
         bool report_requested = false;
-        bool use_raw_ir = false;
     };
 
     static std::array<uint8_t, 6> RemoteAddress(size_t slot) noexcept;

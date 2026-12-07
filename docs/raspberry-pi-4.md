@@ -4,6 +4,16 @@ The ARM64 build targets the Cortex-A72 in the Raspberry Pi 4 Model B. Use
 64-bit Raspberry Pi OS and a kernel with 4 KiB pages. On the Pi, `uname -m`
 should print `aarch64` and `getconf PAGESIZE` should print `4096`.
 
+## Play Tennis with a Wii Remote
+
+Use the ARM64 graphical build in a Raspberry Pi OS desktop session with X11 or XWayland, Vulkan and SDL audio. From the unpacked Pi bundle, run the scripted match to check the game independently of pairing. The check plays a Single Game through to results and reports median and 95th-percentile on-court presentation intervals. Use those figures on a physical Pi to assess performance against the NTSC frame period of 16.68 ms.
+
+```sh
+SDL_VIDEODRIVER=x11 ./sportscompiled --disc-dir disc --check-tennis-game --render --audio
+```
+
+[Pair the remote and check its buttons, motion and sensor-bar pointer](wii-remotes-linux.md), then launch with `--render --audio --wiimote`.
+
 ## Run the first roll
 
 Copy the ARM64 executable and the complete extracted `disc/` directory from
@@ -80,6 +90,12 @@ The translated executables and extracted disc contain game data. Keep them in
 the private checkout or on your own Pi.
 
 ## Emulation checks
+
+The controller integration test works in an isolated Linux guest with `hid-wiimote`, `uhid`, access to `/dev/uhid`, and access to the resulting hidraw nodes. From the project checkout, run the following with the ARM64 executable. The test creates each Nintendo product ID in turn, waits for the program to enable extended IR and continuous reports, then sends sample button, IR and accelerometer data through the kernel. Bluetooth radio pairing and the optics of the physical bar are exercised separately on hardware.
+
+```sh
+python3 tests/check_wiimote_uhid.py /path/to/startup-probe
+```
 
 For the board-level test, QEMU 10.2.1 booted the 64-bit Raspberry Pi OS Lite
 kernel and root filesystem on its `raspi4b` model. The test used a private

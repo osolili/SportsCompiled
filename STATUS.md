@@ -1,5 +1,13 @@
 # Status
 
+## 2026-12-06
+
+The ARM64 headless executable completed a one-player Tennis Single Game and reached results (phase 12) on QEMU’s Pi 4 Model B running 64-bit Raspberry Pi OS Lite. The packaged graphical executable also presented the Tennis results screen at 640 × 480 and exited successfully under Cortex-A72 user emulation with Mesa Venus forwarding to the development GPU. An in-match capture contained non-silent stereo PCM. The 987 observed on-court frame intervals had a median of 218.3 ms and a 95th percentile of 579.9 ms in this emulated configuration. Physical Pi 4 frame times, HDMI audio, Bluetooth pairing and sensor-bar tracking still need hardware. The transfer build also scored a seven-pin Bowling roll, entered Baseball and drew the Golf course in ARM64 user emulation.
+
+The [Linux controller setup](docs/wii-remotes-linux.md) includes an optional BlueZ setup helper, a udev rule for the two Nintendo Bluetooth product IDs, and a standalone `--check-wiimote` command. On the Pi OS guest, virtual RVL-CNT-01 and RVL-CNT-01-TR devices received extended IR setup and continuous-report commands through the real `hid-wiimote` kernel driver. Both reported A+B, two IR dots and changing acceleration. Both hidraw nodes matched the active-seat permission rule. Running the setup helper twice on the Pi OS guest left the BlueZ service enabled and active. A separate run with no IR dots failed the check while still detecting buttons and motion.
+
+The interactive path now queues motion while the remote points away from the bar. Desktop sessions launched with one and two `--wiimote` arguments reached Single Game results with synthetic HID button, pointer and swing reports through the normal controller backend. The two-player run selected separate guest Miis and registered the second remote at the A+B confirmation screen. The rendered Tennis checkpoint also reports on-court median and 95th-percentile frame intervals for the physical Pi test.
+
 ## 2026-12-05
 
 The [Raspberry Pi 4 ARM64 build](docs/raspberry-pi-4.md) scored seven pins
@@ -95,7 +103,7 @@ boot 2.
 1. Test real Wii Remote / Wii Remote Plus (`--wiimote`) + USB IR sensor bar
    across 1P–2P Tennis, Baseball, Bowling, and Golf on desktop Linux.
 2. Measure Raspberry Pi 4 Vulkan presentation and frame pacing on physical
-   hardware, starting with Bowling at 640 × 480.
+   hardware, starting with Tennis and Bowling at 640 × 480.
 3. Add clean ALSA/PipeWire detection hints so fresh Aurora CMake builds without
    `-dev` packages enable desktop audio out of the box.
 4. Continue lifting / optimizing hot gameplay paths and optionally add Nunchuk
