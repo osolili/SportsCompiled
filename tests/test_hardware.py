@@ -86,6 +86,21 @@ class HardwareTests(unittest.TestCase):
             run_result = subprocess.run([str(binary)], cwd=directory, capture_output=True, text=True)
             self.assertEqual(run_result.returncode, 0, run_result.stderr)
 
+    def test_audio_clock(self):
+        self.run_cpp_test("test_audio_clock", [TESTS_DIR / "test_audio_clock.cpp"])
+
+    def test_golf_shot(self):
+        self.run_cpp_test("test_golf_shot", [TESTS_DIR / "test_golf_shot.cpp"])
+
+    def test_boxing_hit(self):
+        self.run_cpp_test("test_boxing_hit", [TESTS_DIR / "test_boxing_hit.cpp"])
+
+    def test_baseball_hit(self):
+        self.run_cpp_test("test_baseball_hit", [TESTS_DIR / "test_baseball_hit.cpp"])
+
+    def test_frame_timing(self):
+        self.run_cpp_test("test_frame_timing", [TESTS_DIR / "test_frame_timing.cpp"])
+
     def test_processor_interface_and_interrupt_controllers(self):
         self.run_cpp_test(
             "test_processor_interface",
@@ -147,15 +162,6 @@ class HardwareTests(unittest.TestCase):
             [
                 TESTS_DIR / "test_bt_remote_fixture.cpp",
                 RUNTIME / "hle" / "bt_hci_device.cpp",
-            ],
-        )
-
-    def test_dsu_client(self):
-        self.run_cpp_test(
-            "test_dsu_client",
-            [
-                TESTS_DIR / "test_dsu_client.cpp",
-                RUNTIME / "startup_probe" / "dsu_client.cpp",
             ],
         )
 

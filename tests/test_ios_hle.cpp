@@ -517,6 +517,11 @@ void TestVirtualNandUsage() {
 }
 
 void TestRemoteFixtureSysconf() {
+    IosKernel ios;
+    assert(ios.BarPosition() == IosKernel::SensorBar::Below);
+    ios.EnableRemoteFixture(2, IosKernel::SensorBar::Above);
+    ios.Reset();
+    assert(ios.BarPosition() == IosKernel::SensorBar::Above && ios.RemoteFixtureCount() == 2);
     const auto normal = IosKernel::BuildDefaultSysconf();
     const auto paired = IosKernel::BuildDefaultSysconf(true);
     const auto read_be16 = [](const auto& buf, size_t offset) {
@@ -524,6 +529,13 @@ void TestRemoteFixtureSysconf() {
     };
     const auto default_count = read_be16(normal, 4);
     assert(read_be16(paired, 4) == default_count + 1);
+    const auto above = IosKernel::BuildDefaultSysconf(true, 1, IosKernel::SensorBar::Above);
+    const size_t bar = read_be16(paired, 6 + (default_count - 1) * 2);
+    assert(paired[bar] == 0x65 && std::memcmp(paired.data() + bar + 1, "BT.BAR", 6) == 0);
+    assert(paired[bar + 7] == 0 && above[bar + 7] == 1);
+    auto changed = paired;
+    changed[bar + 7] = 1;
+    assert(changed == above);
     const size_t entry = read_be16(paired, 6 + default_count * 2);
     assert(paired[entry] == 0x26u); // Big array; seven-character name.
     assert(std::memcmp(paired.data() + entry + 1, "BT.DINF", 7) == 0);

@@ -5,14 +5,22 @@
 #include "aurora/gfx.h"
 #include "dolphin/gx/GXAurora.h"
 #include "dolphin/gx/GXCommandList.h"
+#include "dolphin/vi.h"
 #include "guest_abi/memory_access.h"
+#include "renderer/backend.h"
+#include "renderer/gx_registers.h"
 
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_mouse.h>
+#include <SDL3/SDL_video.h>
+#include <sys/resource.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <string_view>
 
 extern "C" void aurora_end_frame_without_present();
 
@@ -20,6 +28,8 @@ extern "C" void aurora_end_frame_without_present();
 // GXCallDisplayList also mutates Aurora's SDK shadow state, which the guest owns.
 namespace aurora::gx::fifo {
 void write_raw_draw_data(const uint8_t* data, uint32_t length);
+uint32_t get_buffer_size();
+void patch_u32(uint32_t offset, uint32_t value);
 void drain();
 }
 namespace aurora::video {
@@ -35,14 +45,71 @@ namespace sportscompiled::probe {
 namespace {
 
 bool frame_open = false;
+
+void LogAurora(AuroraLogLevel level, const char* module, const char* message, unsigned len) {
+    // Include the selected adapter in benchmark logs. Merely having a
+    // Vulkan driver installed does not rule out falling back to software.
+    const std::string_view text(message, len);
+    if (level == LOG_INFO && !text.starts_with("Graphics adapter information") &&
+        !text.starts_with("Using surface format")) return;
+    const char* severity = level == LOG_WARNING ? "warning" : level == LOG_ERROR ? "error" :
+                           level == LOG_FATAL ? "fatal" : "info";
+    std::fprintf(stderr, "[%s] [%s] %.*s\n", severity, module, static_cast<int>(len), message);
+}
+
 bool recorded_scene = false;
 uint32_t submitted_draws = 0;
+uint64_t submitted_storage = 0;
+uint64_t submitted_uniforms = 0;
+
+// Each staging allocation has five distinct limits. The peaks can occur
+// during loading, well before in-game timing starts. Sample only after
+// the frame worker has published its complete recording.
+AuroraStats peaks{};
+
+void ObserveRecording(uint32_t& draws, uint64_t& storage, uint64_t& uniforms) {
+    const auto& stats = *aurora_get_stats();
+    draws += stats.drawCallCount;
+    storage += stats.lastStorageSize;
+    uniforms += stats.lastUniformSize;
+    peaks.lastVertSize = std::max(peaks.lastVertSize, stats.lastVertSize);
+    peaks.lastUniformSize = std::max(peaks.lastUniformSize, stats.lastUniformSize);
+    peaks.lastIndexSize = std::max(peaks.lastIndexSize, stats.lastIndexSize);
+    peaks.lastStorageSize = std::max(peaks.lastStorageSize, stats.lastStorageSize);
+    peaks.lastTextureUploadSize = std::max(peaks.lastTextureUploadSize, stats.lastTextureUploadSize);
+}
+
+// Keep at most one display copy in flight. Aurora owns the frozen packet
+// after end_frame, so the guest can build the next frame while it is encoded.
+// Save the VI state with the packet to avoid attributing a late present to
+// the wrong XFB, scene, or draw count.
+struct PendingCopy {
+    Presentation result;
+    uint64_t previous_present_ns = 0;
+    bool waiting = false;
+};
+PendingCopy pending;
+
+void FinishCopy(uint32_t timeout_us) {
+    if (!pending.waiting) return;
+    if (aurora_wait_for_frame_worker_for(timeout_us)) {
+        // The main thread may be several milliseconds into the next
+        // update. Use the worker's actual present time for this copy.
+        AuroraPresentSample last{};
+        if (aurora_get_present_history(&last, 1) && last.presentedAtNanos > pending.previous_present_ns) {
+            pending.result.presented = true;
+            pending.result.presented_at_ns = last.presentedAtNanos;
+            pending.result.surface_ms = last.waitMs;
+        }
+        ObserveRecording(pending.result.draw_calls, pending.result.storage_bytes, pending.result.uniform_bytes);
+    }
+    pending.waiting = false;
+}
 bool preview_efb_output = false;
 DrawnScene efb_scene = DrawnScene::None;
 DrawnScene copied_scene = DrawnScene::None;
 uint32_t copied_xfb = 0;
-std::array<uint32_t, 256> bp{};
-uint32_t bp_mask = 0xFFFFFFu;
+renderer::GxRegisters registers;
 unsigned rejected_packets = 0;
 struct TextureCopyDestination {
     uint32_t width = 0, height = 0, format = 0;
@@ -57,6 +124,7 @@ struct Palette {
 struct BoundArray {
     const uint8_t* data = nullptr;
     uint32_t size = 0;
+    uint32_t size_offset = 0;
 };
 std::array<BoundArray, 16> bound_arrays{};
 std::array<Palette, 1024> palettes{};
@@ -106,12 +174,23 @@ bool BindArray(const hw::GxInterface& gx, unsigned slot, uint32_t size) {
         return false;
     }
     auto& bound = bound_arrays[slot];
-    if (bound.data == data && size <= bound.size) {
-        return true;
+    if (bound.data == data) {
+        if (size <= bound.size) return true;
+        // All draws since this binding use the same bytes at the same
+        // address. Grow the length of the unpublished command to the
+        // largest validated index. Otherwise a strip with increasing
+        // indices uploads the entire growing prefix again on every draw.
+        // Store an offset because FIFO growth can relocate the buffer.
+        if (bound.size_offset + 5 <= aurora::gx::fifo::get_buffer_size()) {
+            aurora::gx::fifo::patch_u32(bound.size_offset, size);
+            bound.size = size;
+            return true;
+        }
     }
-    bound = {data, size};
     Extension(GX_AURORA_LOAD_ARRAYBASE | slot, uint64_t{reinterpret_cast<uintptr_t>(data)},
               size, uint8_t{0}); // Guest arrays are big-endian.
+    // The command ends with a four-byte size and a one-byte endian flag.
+    bound = {data, size, aurora::gx::fifo::get_buffer_size() - 5};
     return true;
 }
 
@@ -170,17 +249,13 @@ void BindPalette(const Palette& palette) {
 
 void SubmitBp(std::span<const uint8_t> packet) {
     const uint8_t id = packet[1];
-    const uint32_t raw = ReadBe32(packet.data() + 1) & 0xFFFFFFu;
-    if (id == 0xFE) {
-        bp_mask = raw;
-        return;
-    }
-    uint32_t value = bp[id] = (bp[id] & ~bp_mask) | (raw & bp_mask);
-    bp_mask = 0xFFFFFFu;
+    const auto resolved_value = registers.WriteBp(ReadBe32(packet.data() + 1));
+    if (!resolved_value) return;
+    uint32_t value = *resolved_value;
     if (id == 0x65) {
         // Guest BP uses 512-byte TMEM addresses; Aurora uses logical TLUT slots.
         auto& palette = palettes[value & 1023];
-        palette.address = (bp[0x64] << 5) & 0x1FFFFFFFu;
+        palette.address = (registers.Bp(0x64) << 5) & 0x1FFFFFFFu;
         palette.entries = static_cast<uint16_t>(((value >> 10) & 0x7FF) * 16);
         BindPalette(palette);
         return;
@@ -204,14 +279,15 @@ void SubmitBp(std::span<const uint8_t> packet) {
         value = (value & ~1023u) | static_cast<uint32_t>(palette.slot);
     }
     if (id == 0x52 && (value & (1u << 14)) == 0) {
-        const uint32_t addr = (bp[0x4B] << 5) & 0x1FFFFFFFu;
+        const uint32_t addr = (registers.Bp(0x4B) << 5) & 0x1FFFFFFFu;
         const auto* dest = Resolve(addr, 1); // Identity key, not CPU readback.
         if (dest == nullptr || tex_copy.width == 0 || tex_copy.height == 0) {
             Reject("EFB texture copy", addr);
             return;
         }
-        Extension(GX_AURORA_LOAD_COPY_SRC, bp[0x49] & 1023, (bp[0x49] >> 10) & 1023,
-                  (bp[0x4A] & 1023) + 1, ((bp[0x4A] >> 10) & 1023) + 1);
+        const auto origin = registers.Bp(0x49), extent = registers.Bp(0x4A);
+        Extension(GX_AURORA_LOAD_COPY_SRC, origin & 1023, (origin >> 10) & 1023,
+                  (extent & 1023) + 1, ((extent >> 10) & 1023) + 1);
         Extension(GX_AURORA_LOAD_COPY_DST, tex_copy.width, tex_copy.height, tex_copy.format,
                   static_cast<uint8_t>(tex_copy.mipmap));
         Extension(GX_AURORA_LOAD_COPY_DEST, uint64_t{reinterpret_cast<uintptr_t>(dest)});
@@ -221,18 +297,20 @@ void SubmitBp(std::span<const uint8_t> packet) {
     const uint8_t resolved[]{packet[0], id, static_cast<uint8_t>(value >> 16),
                              static_cast<uint8_t>(value >> 8), static_cast<uint8_t>(value)};
     const bool display_copy = id == 0x52 && (value & (1u << 14)) != 0;
-    if (!display_copy || !preview_efb_output) {
+    if (!display_copy || (!preview_efb_output && efb_scene != DrawnScene::Skipped &&
+                          efb_scene != DrawnScene::Hidden)) {
         Submit(resolved);
     }
     if (display_copy) {
-        copied_xfb = (bp[0x4B] << 5) & 0x1FFFFFFFu;
+        copied_xfb = (registers.Bp(0x4B) << 5) & 0x1FFFFFFFu;
         copied_scene = efb_scene;
         efb_scene = DrawnScene::None;
     } else if ((id & 0xFC) == 0x94 || (id & 0xFC) == 0xB4) {
         const uint8_t group = id & 0x20;
         const uint8_t index = id & 3;
         const uint32_t addr = (value << 5) & 0x1FFFFFFFu;
-        const size_t size = TextureBytes(bp[0x88 + group + index], bp[0x84 + group + index]);
+        const size_t size = TextureBytes(registers.Bp(0x88 + group + index),
+                                         registers.Bp(0x84 + group + index));
         const auto* data = Resolve(addr, size);
         if (data == nullptr) {
             Reject("GX texture", addr);
@@ -243,24 +321,61 @@ void SubmitBp(std::span<const uint8_t> packet) {
         // Finish processing while the relevant guest buffers still belong to
         // this submission, before the guest PE interrupt releases them.
         aurora::gx::fifo::drain();
+        bound_arrays.fill({});
+        registers.BeginBatch();
     }
 }
 
 } // namespace
 
-bool StartAurora(const char* program, const char* cache_dir, bool preview_efb) {
+static void LogDisplay(const AuroraWindowSize& size) {
+    std::fprintf(stderr, "[aurora] display %ux%u, GX framebuffer %ux%u\n",
+                 size.native_fb_width, size.native_fb_height, size.fb_width, size.fb_height);
+    // Read the mode of the screen containing the game. A desktop can have
+    // a TV and a second display with different refresh rates.
+    if (auto* window = aurora_get_window()) {
+        const auto display = SDL_GetDisplayForWindow(window);
+        const auto* mode = display ? SDL_GetCurrentDisplayMode(display) : nullptr;
+        if (mode && mode->refresh_rate > 0) {
+            std::fprintf(stderr, "[aurora] desktop refresh %.3f Hz\n", mode->refresh_rate);
+        }
+    }
+}
+
+bool StartAurora(const char* program, const char* cache_dir, bool preview_efb, bool fullscreen, bool uncapped,
+                 void (*initialize_overlay)()) {
     preview_efb_output = preview_efb;
+    const auto backend = renderer::RequestedBackend();
+    if (!backend) return false;
+    // Avoid allocating a TV-sized EFB for each render target on a Pi.
+    // Aurora applies this to GX before scaling to the desktop surface.
+    const auto* efb = std::getenv("SPORTS_EFB");
+    const std::string_view resolution = efb ? efb : (renderer::IsPi4Or5() ? "native" : "auto");
+    if (resolution != "native" && resolution != "auto") {
+        std::fputs("SPORTS_EFB expects native or auto.\n", stderr);
+        return false;
+    }
+    VISetFrameBufferScale(resolution == "native" ? 1.f : 0.f);
+    // For uncapped tests, request mailbox or immediate presentation
+    // when available. Keep the driver's normal FIFO mode during play.
+    const auto* vsync = std::getenv("SPORTS_VSYNC");
+    if (vsync && std::string_view(vsync) != "1" && std::string_view(vsync) != "0") {
+        std::fputs("SPORTS_VSYNC expects 1 or 0.\n", stderr);
+        return false;
+    }
     const AuroraConfig config{
         .appName = "SportsCompiled",
         .userPath = cache_dir,
         .cachePath = cache_dir,
-        .desiredBackend = BACKEND_AUTO,
+        .desiredBackend = *backend,
         .msaa = 1,
-        .vsync = true,
+        .vsync = vsync ? vsync[0] == '1' : !uncapped,
+        .startFullscreen = fullscreen,
         .allowCpuAdapter = true,
         .windowWidth = 640,
         .windowHeight = 480,
-        .logLevel = LOG_WARNING,
+        .logCallback = LogAurora,
+        .logLevel = LOG_INFO,
     };
     char* argv[] = {const_cast<char*>(program), nullptr};
     const auto info = aurora_initialize(1, argv, &config);
@@ -269,10 +384,16 @@ bool StartAurora(const char* program, const char* cache_dir, bool preview_efb) {
                      info.initializationError ? info.initializationError : "unknown error");
         return false;
     }
+    if (!renderer::CheckBackend(*backend, info.backend) || !info.window) {
+        aurora_shutdown();
+        return false;
+    }
+    LogDisplay(info.windowSize);
     if (preview_efb_output) {
         std::fputs("[aurora] EFB preview: display-copy filtering and clear are bypassed\n", stderr);
     }
     aurora_set_skip_unready_pipelines(false);
+    if (initialize_overlay) initialize_overlay();
     frame_open = aurora_begin_frame();
     if (!frame_open) {
         StopAurora();
@@ -281,6 +402,16 @@ bool StartAurora(const char* program, const char* cache_dir, bool preview_efb) {
 }
 
 void StopAurora() {
+    FinishCopy(30'000'000);
+    pending = {};
+    std::fprintf(stderr, "[aurora] peak upload bytes: vertices %u, uniforms %u, indices %u, storage %u, textures %u\n",
+                 peaks.lastVertSize, peaks.lastUniformSize, peaks.lastIndexSize, peaks.lastStorageSize,
+                 peaks.lastTextureUploadSize);
+    rusage usage{};
+    if (getrusage(RUSAGE_SELF, &usage) == 0) {
+        std::fprintf(stderr, "[aurora] peak resident memory: %ld KiB\n", usage.ru_maxrss);
+    }
+    peaks = {};
     aurora_shutdown();
     frame_open = false;
 }
@@ -294,18 +425,31 @@ void PrepareAuroraSceneDraw() {
     // The previous scene rendered without a host frame boundary. Submit it
     // before the next scene can exhaust staging. EFB and the latest XFB
     // stay available for the guest's eventual display copy and VI handoff.
+    FinishCopy(30'000'000);
     aurora_end_frame_without_present();
     if (aurora_wait_for_frame_worker_for(30'000'000)) {
-        submitted_draws += aurora_get_stats()->drawCallCount;
+        ObserveRecording(submitted_draws, submitted_storage, submitted_uniforms);
     }
     bound_arrays.fill({});
+    registers.BeginBatch();
     recorded_scene = false;
     frame_open = aurora_begin_frame();
 }
 
 void MarkAuroraSceneDraw(DrawnScene scene) {
-    recorded_scene = true;
+    if (scene != DrawnScene::Skipped && scene != DrawnScene::Hidden) recorded_scene = true;
     efb_scene = scene;
+}
+
+bool SubmitAuroraGeometry(std::span<const uint8_t> commands, const hw::GxInterface::ArraySpans& spans,
+                          void* user) {
+    if (!frame_open) return true;
+    const auto& gx = *static_cast<const hw::GxInterface*>(user);
+    for (unsigned i = 0; i < spans.size(); ++i) {
+        if (spans[i] && !BindArray(gx, i, spans[i])) return false;
+    }
+    Submit(commands);
+    return true;
 }
 
 void SubmitAuroraPacket(std::span<const uint8_t> packet, void* user) {
@@ -317,6 +461,9 @@ void SubmitAuroraPacket(std::span<const uint8_t> packet, void* user) {
     if (opcode == 0 || (opcode == 0x08 && (packet[1] & 0xF0) == 0xA0)) {
         return; // Filter NOPs and translate guest array bases at the point of use.
     }
+    if (opcode == 0x08 && !registers.WriteCp(packet[1], ReadBe32(packet.data() + 2))) return;
+    if (opcode == 0x10 && !registers.WriteXf(static_cast<uint16_t>(ReadBe32(packet.data() + 1)),
+                                            packet.subspan(5))) return;
     if (opcode == 0x48) {
         bound_arrays.fill({});
     }
@@ -344,34 +491,75 @@ void SubmitAuroraPacket(std::span<const uint8_t> packet, void* user) {
     Submit(packet);
 }
 
-Presentation PresentAuroraXfb(uint32_t current_xfb, bool output_enabled, uint32_t worker_timeout_us) {
+static bool UpdateWindow() {
     for (const auto* event = aurora_update(); event != nullptr && event->type != AURORA_NONE;
          ++event) {
         if (event->type == AURORA_EXIT) {
-            return {.quit = true};
+            return false;
+        }
+        if (event->type == AURORA_WINDOW_RESIZED) {
+            LogDisplay(event->windowSize);
         }
     }
-    if (!frame_open) return {.quit = true};
+    return frame_open;
+}
+
+bool PresentAuroraLobby(DrawOverlay draw) {
+    if (!UpdateWindow()) return false;
+    FinishCopy(30'000'000);
+    // A pause may begin with a game frame still in flight. Its timestamp
+    // precedes the lobby, so it cannot start the post-resume interval.
+    pending = {};
+    draw();
+    aurora_end_frame();
+    bound_arrays.fill({});
+    registers.BeginBatch();
+    if (!aurora_wait_for_frame_worker_for(30'000'000)) return false;
+    frame_open = aurora_begin_frame();
+    return frame_open;
+}
+
+Presentation PresentAuroraXfb(uint32_t current_xfb, bool output_enabled, uint32_t worker_timeout_us,
+                              uint32_t game_frame, double draw_ms, DrawOverlay overlay) {
+    if (!UpdateWindow()) return {.quit = true};
     if (copied_xfb == 0 || copied_xfb != (current_xfb & 0x1FFFFFFFu)) {
         return {};
     }
-    AuroraPresentTiming before{}, after{};
-    aurora_get_present_timing(&before);
+    if (copied_scene == DrawnScene::Skipped || copied_scene == DrawnScene::Hidden) {
+        // The guest still flips its XFB every update. Keep the last image
+        // visible and return a clock tick without counting a presentation.
+        copied_xfb = 0;
+        return {.scene = copied_scene};
+    }
+    FinishCopy(worker_timeout_us);
+    auto result = pending.result;
+    AuroraPresentSample before{};
+    aurora_get_present_history(&before, 1);
+    pending = {{.output_enabled = output_enabled, .xfb = current_xfb, .scene = copied_scene,
+                .draw_calls = submitted_draws, .storage_bytes = submitted_storage, .uniform_bytes = submitted_uniforms,
+                .game_frame = game_frame, .draw_ms = draw_ms},
+               before.presentedAtNanos, true};
     aurora::video::set_black(!output_enabled);
+    if (overlay) overlay();
+    // Use the same clock as Aurora's presentation history. The next
+    // guest update can overlap this frame's work on the render thread.
+    pending.result.submitted_at_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
     aurora_end_frame();
+    result.submitted = true;
     copied_xfb = 0;
     bound_arrays.fill({});
-    const bool encoded = aurora_wait_for_frame_worker_for(worker_timeout_us);
-    aurora_get_present_timing(&after);
-    const uint32_t draws = encoded ? submitted_draws + aurora_get_stats()->drawCallCount : 0;
+    registers.BeginBatch();
+    submitted_storage = 0;
+    submitted_uniforms = 0;
     submitted_draws = 0;
     recorded_scene = false;
     frame_open = aurora_begin_frame();
-    return {.quit = !frame_open, .presented = encoded && after.totalPresentCount > before.totalPresentCount,
-            .scene = copied_scene, .draw_calls = draws};
+    result.quit = !frame_open;
+    return result;
 }
 
-AuroraRemoteInput ReadAuroraRemoteInput(bool allow_tennis_swing) {
+AuroraRemoteInput ReadAuroraRemoteInput(bool allow_tennis_swing, bool bar_above) {
     static unsigned swing_frame = kSwingFrames;
     static bool was_swing_pressed = false;
     AuroraRemoteInput sample;
@@ -403,14 +591,9 @@ AuroraRemoteInput ReadAuroraRemoteInput(bool allow_tennis_swing) {
     float x = 0, y = 0;
     const uint32_t mouse_buttons = SDL_GetMouseState(nullptr, nullptr);
     if (aurora::gamepad::get_mouse_pointer(&x, &y)) {
-        // Aurora coordinates increase right/down. The retail cursor moves
-        // right as raw camera X falls, and down as raw camera Y rises,
-        // matching the on-screen axes observed with two fixed mouse points.
-        // Wii Sports sets the bottom bar height to -0.35. Retail KPAD
-        // centers at (511.5, 383.5 - 512*0.35), with 512/3.125 pixels per unit.
-        constexpr float radius = 512.f / 3.125f;
-        sample.camera_x = static_cast<uint16_t>(std::lround(511.5f - radius * x));
-        sample.camera_y = static_cast<uint16_t>(std::lround(383.5f - 512.f * 0.35f + radius * y));
+        const auto camera = CameraForPointer(x, y, bar_above);
+        sample.camera_x = camera.x;
+        sample.camera_y = camera.y;
         sample.pointing = true;
         if (mouse_buttons & SDL_BUTTON_LMASK) {
             sample.buttons |= a;

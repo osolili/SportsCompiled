@@ -1,5 +1,49 @@
 # Status
 
+## Next goals
+
+See the [December 2027 roadmap](docs/roadmap.md). Measure frame times on the physical Pi 4, verify Wii Remote buttons, motion and sensor-bar pointing in play, and keep recovering Tennis decisions as editable C++ for the six-player mod.
+
+## 2026-12-17
+
+The Pi test accepts `--players 3` for a measured live match. The report records each human player's motion report rate, input gaps and disconnects. One simulated remote stopped sending for 350 ms during a desktop test. The report identified its 367 ms gap across 22 checks. The other two players' gaps stayed below 28 ms. A pause or a replay starts a new measurement interval.
+
+The [native comparison](docs/startup-probe.md#verify-native-tennis-ball-selection) now includes point transforms, camera planes and mesh contacts. ARM64 emulation matched 8,203 isolated mesh queries and all 89,576 queries in a stock rally. Repeating real queries 1.2 million times took 1.45 s with the new implementation and 3.47 s with the translation under emulation. Those timings cover the mesh query alone.
+
+Both CPU builds matched the translation for 8,192 XYZ rotation fixtures. A stock rally under ARM64 emulation matched 150,768 rotation matrices and 506,415 sine/cosine pairs. A separate loop over 500,000 varied angles took about 0.64 s for the native matrices and 1.22 s for the translated version under emulation.
+
+Replaying 160 graphics batches removed 130,037 repeated XF writes. The OpenGL ES path also converts indexed components to host byte order during upload. A Linux desktop test used a fixed guest clock to compare the same 3v3 sequence. All 1,060 frame checksums agreed before and after the renderer and CPU changes.
+
+The [first-game guide](docs/pi-first-game.md) starts with a controller-free performance check on Raspberry Pi OS Desktop. Then pair three Wii Remotes, check their motion individually and play as Red against three computer players. The mod supports one through six remotes. The TV and terminal identify the current server by player number as positions rotate.
+
+In a 64-bit Raspberry Pi OS Desktop guest (Trixie, kernel `6.18.65+rpt-rpi-v8`, BlueZ 5.82), the pairing helper ran as an ordinary desktop user. A virtual Bluetooth adapter and simulated Wii Remotes exercised discovery, pairing, the Linux HID driver and seat permissions. Three virtual remotes each returned shots against the computer in a four-point game with a 14-shot rally. Six virtual remotes then finished a game with an 11-shot rally and returns by all six players. Both matches ran headless. Separate checks received two simulated IR dots and Nunchuk motion, tested six simultaneous swings and verified that only the replacement server received the serve pulse after reconnecting.
+
+The Pi package includes a stereo check. On the same OS image, the SDL default selected PipeWire. PipeWire and PulseAudio both completed the test on a virtual sink with zero dropped frames and zero empty periods. Physical Bluetooth reliability, IR tracking, TV output and sustained board frame times still need a hardware test.
+
+In another six-remote guest run we withheld Player 1's reports for 2.8 seconds and held A+B when reports resumed. The game paused after 2.05 seconds across 33 input checks, asked for a release and let Player 1 rejoin. The other five kept their seats. The match finished 4–0 with returns from all six players. This tests recovery from a silent stream. A physical radio can also disconnect and renumber the device.
+
+## 2026-12-16
+
+The [private Pi build](docs/raspberry-pi-4.md) includes the original game and the separate six-player Tennis executable. `./play.sh party` takes six controller claims, offers a swing check and lets Player 1 pick the match format and rotation on the TV. `./play.sh demo --rotate --fps` plays a scripted 3v3 game without remotes. The mod creates two more players on the court and gives the middle row its own movement and return decisions. All six returned shots during a rotating game, including a 24-shot rally. A best-of-five and rematch both finished 3–2 in a headless test.
+
+On an Ubuntu desktop with a Ryzen 5 3600 and GeForce RTX 2070 SUPER, the five [sport checks](docs/startup-probe.md#check-play-in-each-sport) and 3v3 each averaged 59.96–60.10 completed presentations per second at 640 × 480 in Vulkan. The rotating 3v3 run averaged 59.99 FPS over 94.03 seconds of active play, with 5,641 game updates across 5,641 presentation intervals, 18.8 ms at the 95th percentile and 21.7 ms maximum. The tests used Xvfb and SDL dummy audio. The 3v3 run reported no empty audio periods or dropped audio frames. These are desktop measurements of short scripted scenarios. The checks for Baseball, Bowling, Golf and Boxing stop after a hit, a scored roll, a drive and a successful punch respectively.
+
+The [native Tennis comparisons](docs/startup-probe.md#verify-native-tennis-ball-selection) now cover the target queue, intercepts, movement, aim, launch, spin and the start of ball flight. The disc-free checks matched 1,024 player updates, 2,028 directions, 3,456 launches, 3,956 flight starts and 576 spin calculations against the local translation. A stock rally also compared these functions and the matrix helpers as the game ran. The rest of the game still depends on the translated executable.
+
+In two 640 × 480 desktop 3v3 runs, packing the active transforms reduced mean uniform data per presentation from 0.532 to 0.210 MiB. Driver compiler tests under emulation linked all 160 programs for Pi 4 and Pi 5. Both versions completed the scripted rotating game with a 24-shot rally.
+
+The native square root matched all 38,882 fixtures on x86-64 and ARM64 and over 149,000 calls on each during a scripted stock rally. An isolated desktop loop over a million varying positive inputs took about 12 ms with the native helper and 210 ms with the translation.
+
+The six-player game routes a short pulse to the hitter's paired remote. In a Pi OS guest with virtual devices, the controller check delivered six start and stop pairs in claimed order. After replacing the server and swinging all six remotes, only the replacement received the serve pulse.
+
+ARM64 tests under emulation reached the court, played 3v3 through results and exercised the Linux Wii Remote input path with virtual devices. Both 4 KiB and 16 KiB kernel page sizes passed startup. The [graphics notes](runtime/renderer/README.md) describe the OpenGL ES path for Pi 4 and the limits of the driver tests. Board frame rate, sustained heat, six simultaneous physical connections, pointing at a real IR bar and TV sound remain unverified.
+
+## 2026-12-12
+
+Normal doubles play now uses editable C++ for the player's target ball and its position. Three headless x86-64 rallies matched the translated game's CPU state on all 152,671 ball queries and three position queries. Both front and back players made verified returns. The Aurora build presented a return, the ARM64 build matched both queries through a rally under Cortex-A72 emulation, and the ordinary Single Game check reached results. Six synthetic target arrangements passed with both settings of the PowerPC summary-overflow flag. A control build that flipped one scratch-register bit failed both the fixture and the live check. [Run the comparison](docs/startup-probe.md#verify-native-tennis-ball-selection)
+
+The native Tennis probe has a `--check-tennis-rally` checkpoint for a human serve, an opponent's return and a motion-driven human shot back across the net. In twelve fresh x86-64 headless Single Games, the front player made nine verified returns and the back player made three. A control build that sent neutral acceleration after the serve reached the opponent's return and failed the checkpoint. The Aurora build presented the back player's return at 640 × 480. The ARM64 headless build verified the front player's return under Cortex-A72 user-mode emulation. [Run the rally check](docs/startup-probe.md#check-a-scripted-tennis-match-serve-point-and-game)
+
 ## 2026-12-06
 
 The ARM64 headless executable completed a one-player Tennis Single Game and reached results (phase 12) on QEMU’s Pi 4 Model B running 64-bit Raspberry Pi OS Lite. The packaged graphical executable also presented the Tennis results screen at 640 × 480 and exited successfully under Cortex-A72 user emulation with Mesa Venus forwarding to the development GPU. An in-match capture contained non-silent stereo PCM. The 987 observed on-court frame intervals had a median of 218.3 ms and a 95th percentile of 579.9 ms in this emulated configuration. Physical Pi 4 frame times, HDMI audio, Bluetooth pairing and sensor-bar tracking still need hardware. The transfer build also scored a seven-pin Bowling roll, entered Baseball and drew the Golf course in ARM64 user emulation.
@@ -47,15 +91,6 @@ The desktop Aurora runner ([probe.cpp](runtime/startup_probe/probe.cpp)) now:
   Remotes (`057E:0306`) and Wii Remote Plus (`057E:0330`) via Linux `hidraw` or
   BlueZ L2CAP (`PSM 0x11`/`0x13`), verified by unit tests (`test_wiimote_linux`,
   `test_bt_remote_fixture`; physical Wii Remote pairing not yet tested).
-- Supports repeatable `--dsu [HOST[:PORT][/SLOT]]` + `--dsu-gyro` with live-tested
-  iOS `DSU Controller` fixes: DS4 `Square/Cross/Circle/Triangle` bitmasks,
-  DS4-to-Wii accel transform `(ax, az, -ay)` so flat face-up keeps `KPAD` cursor
-  visible, unclamped off-screen virtual gyro angle tracking, single-finger hold
-  or double-tap `-` (plus `1+2` / `-++` / `L3`/`R3`) recenter, and burst
-  swing-peak preservation. Live test with an iPhone on Wi-Fi (`192.168.1.174:26760/1`)
-  created `RPSports.dat` and entered Sports Menu, Player Select, and Tennis
-  with live speaker audio; physical iOS DSU Wi-Fi throttling (`~35 Hz` bursts)
-  still drops fast swings compared to native `100 Hz` Wii Remotes.
 
 ## 2026-12-03
 
@@ -74,13 +109,6 @@ court's top-left rectangular rendering artifact, and deduplicating per-slot
 `GX_AURORA_LOAD_ARRAYBASE` packets in the Aurora bridge prevented the 128 MiB
 staging overflow. Physical speaker output during gameplay is not yet tested.
 
-A non-blocking Cemuhook DSU (`v1001`) UDP receiver (`--dsu [HOST[:PORT]]`,
-default `127.0.0.1:26760`, slot `0`) now feeds Wii Remote buttons, pointer
-(touchpad or Right Stick), and accelerometer bytes into IOS Bluetooth for LAN
-phone apps such as `WiiMoteDSU`. Unit and loopback UDP tests verify packet
-decoding and probe handshake; physical phone Wi-Fi pairing on LAN and
-multi-device play remain unverified on this workstation.
-
 With `--all-functions` (`scripts/build_startup_probe.sh --all-functions`,
 building all `14,161` functions via 72 unity shards while keeping
 `InvokeDirectCpu` HLE hooks active) and two unsplit trailing `blr` stubs
@@ -92,22 +120,12 @@ under Aurora (`--render`).
 
 [IosKernel](runtime/hle/ios_kernel.h) also now implements `/dev/fs` file
 creation, read/write/seek, directory enumeration, rename, and deletion, with
-host-directory save persistence via `--nand-dir PATH`. A two-boot `--render
---dsu --nand-dir` check verified Wii Sports writing retail `RPSports.dat`
+host-directory save persistence via `--nand-dir PATH`. A two-boot save check verified Wii Sports writing retail `RPSports.dat`
 (`131072` bytes) and `banner.bin` (`29344` bytes) on boot 1 and loading the
 saved file straight past the title `A+B` prompt into the sports menu on
 boot 2.
 
-## Next goals
-
-1. Test real Wii Remote / Wii Remote Plus (`--wiimote`) + USB IR sensor bar
-   across 1P–2P Tennis, Baseball, Bowling, and Golf on desktop Linux.
-2. Measure Raspberry Pi 4 Vulkan presentation and frame pacing on physical
-   hardware, starting with Tennis and Bowling at 640 × 480.
-3. Add clean ALSA/PipeWire detection hints so fresh Aurora CMake builds without
-   `-dev` packages enable desktop audio out of the box.
-4. Continue lifting / optimizing hot gameplay paths and optionally add Nunchuk
-   extension reporting in IOS Bluetooth HLE if Boxing is pursued later.
+## Earlier startup checkpoints
 
 The static probe's `--check-tennis-scene` drives a synthetic Wii Remote
 through one-player selection and reaches the retail Tennis scene.
@@ -139,7 +157,5 @@ Verified `sys/main.dol` from a local dump against the `ogws` checksum. The pinne
 The [native startup probe](docs/startup-probe.md) calls the translated `__start` on Linux x86-64. With aliased MEM1/MEM2 backing, [Wii boot state](runtime/hw/wii_boot_state.h), [the Processor Interface](runtime/hw/processor_interface.h), [interrupt controllers](runtime/hw/interrupt_controllers.h), [DSP](runtime/hw/dsp_controller.h), [MI](runtime/hw/mi_controller.h), [EXI/SRAM](runtime/hw/exi_controller.h), [SI](runtime/hw/si_controller.h), and [Starlet / IOS kernel HLE](runtime/hle/ios_kernel.h) implemented and unit-tested, `__start` (`0x80006124`) now completes all of `OSInit` (`IPCCltInit`, `__OSInitSTM`, `SCInit`, `SCCheckStatus`, `__OSInitNet`, `DVDInit`, `DVDInquiryAsync`, `__OSStartPlayRecord`) and `__init_user` (executing all 119 global C++ constructors), reaching the translated game's `main` (`0x80183EE4`). This is a headless checkpoint, not a playable build.
 
 The dump stays outside this repository; game-derived C++ and data stay in ignored `work/`.
-
-Smartphone Wii Remote support (DSU / Cemuhook, including WiiMoteDSU) waits until the core port is in place.
 
 Next step: link `main` (`0x80183EE4`) and bring up disc access, graphics (VI/GX), and audio subsystems toward reaching the title screen.

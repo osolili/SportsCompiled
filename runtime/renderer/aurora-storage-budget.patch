@@ -1,16 +1,25 @@
-diff --git a/resources.hpp b/resources.hpp
 --- a/resources.hpp
 +++ b/resources.hpp
-@@ -7,7 +7,10 @@ inline constexpr bool UseTextureBuffer = true;
+@@ -6,8 +6,11 @@
+ inline constexpr bool UseTextureBuffer = true;
  inline constexpr uint64_t UniformBufferSize = 25165824; // 24 MiB
  inline constexpr uint64_t VertexBufferSize = 5242880;   // 5 MiB
 -inline constexpr uint64_t IndexBufferSize = 2097152;    // 2 MiB
+-inline constexpr uint64_t StorageBufferSize = 8388608;  // 8 MiB
 +// Bowling with live audio can accumulate more than 2 MiB of indices.
 +inline constexpr uint64_t IndexBufferSize = 4194304;    // 4 MiB
--inline constexpr uint64_t StorageBufferSize = 8388608;  // 8 MiB
-+// Wii Sports Tennis rebinds enough indexed vertex arrays in one
-+// recording to exceed the smaller staging capacity.
-+inline constexpr uint64_t StorageBufferSize = 134217728; // 128 MiB
++// Coalescing indexed array spans keeps most uploads below 2 MiB.
++// Leave headroom for bursts when loading a new scene.
++inline constexpr uint64_t StorageBufferSize = 16777216; // 16 MiB
  inline constexpr uint64_t TextureUploadSize = 25165824; // 24 MiB
  
  namespace detail {
+@@ -16,6 +19,8 @@
+   wgpu::Buffer uniformBuffer;
+   wgpu::Buffer indexBuffer;
+   wgpu::Buffer storageBuffer;
++  wgpu::Texture vertexWords;
++  wgpu::Texture arrayWords;
+   wgpu::BindGroupLayout staticBindGroupLayout;
+   wgpu::BindGroup staticBindGroup;
+   wgpu::BindGroupLayout uniformBindGroupLayout;

@@ -1,0 +1,19 @@
+--- a/recording.cpp
++++ b/recording.cpp
+@@ -1281,6 +1281,16 @@
+   return push(current_frame_packet().verts, data, length, alignment);
+ }
+ 
++Range word_textures::stage_vertices(const uint8_t* data, size_t stride, size_t count, size_t alignment, bool expanded) {
++  if (!vertex_bytes(stride, expanded) || stride % 4 == 0)
++    return push_verts(data, stride * count, alignment);
++  if (!check_recording("stage_vertices")) return {};
++  auto& vertices = current_frame_packet().verts;
++  const auto range = map(vertices, sportscompiled::renderer::VertexByteStride(stride) * count, alignment);
++  sportscompiled::renderer::CopyVertexBytes(vertices.data() + range.offset, data, count, stride);
++  return range;
++}
++
+ Range push_indices(const uint8_t* data, size_t length, size_t alignment) {
+   ZoneScoped;
+   if (!check_recording("push_indices")) {

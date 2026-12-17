@@ -43,6 +43,8 @@ public:
     static constexpr uint32_t kSysconfSize = 0x4000u;
     static constexpr uint32_t kSettingTxtSize = 256u;
 
+    enum class SensorBar : uint8_t { Below = 0, Above = 1 };
+
     enum class Device : uint8_t {
         Unused,
         StmImmediate,
@@ -71,7 +73,11 @@ public:
         disc_read_user_data_ = user_data;
     }
     // Configure before guest boot so SYSCONF and the HCI pairing state agree.
-    void EnableRemoteFixture(size_t remote_count = 1u);
+    void EnableRemoteFixture(size_t remote_count = 1u, SensorBar bar = SensorBar::Below);
+    void EnableNunchuk(size_t slot) { bt_hci_.EnableNunchuk(slot); }
+    void SetNunchukTables(size_t slot, const Nunchuk::Tables& tables) { bt_hci_.SetNunchukTables(slot, tables); }
+    void SetNunchukSample(size_t slot, const Nunchuk::Sample& input) { bt_hci_.SetNunchukSample(slot, input); }
+    SensorBar BarPosition() const noexcept { return sensor_bar_; }
     size_t RemoteFixtureCount() const noexcept { return bt_hci_.RemoteFixtureCount(); }
     // Mount and persist virtual NAND files (/title, /shared2, /tmp) under host_dir.
     bool SetNandDirectory(const std::string& host_dir);
@@ -118,7 +124,8 @@ public:
     bool PopPendingCompletion(BtAsyncCompletion& out) noexcept;
 
     static std::vector<uint8_t> BuildDefaultSysconf(bool remote_fixture = false,
-                                                    size_t remote_count = 1u);
+                                                    size_t remote_count = 1u,
+                                                    SensorBar bar = SensorBar::Below);
     static std::vector<uint8_t> BuildDefaultSettingTxt();
 
 private:
@@ -186,6 +193,7 @@ private:
     bool stm_event_registered_ = false;
     bool remote_fixture_ = false;
     size_t remote_count_ = 1u;
+    SensorBar sensor_bar_ = SensorBar::Below;
     BtHciDevice bt_hci_{};
     std::deque<BtAsyncCompletion> pending_completions_{};
 };

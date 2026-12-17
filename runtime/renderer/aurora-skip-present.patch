@@ -1,5 +1,15 @@
 --- a/aurora.cpp
 +++ b/aurora.cpp
+@@ -201,9 +201,6 @@
+ #ifdef DAWN_ENABLE_BACKEND_OPENGLES
+     BACKEND_OPENGLES,
+ #endif
+-#ifdef DAWN_ENABLE_BACKEND_NULL
+-    BACKEND_NULL,
+-#endif
+ };
+ #else
+ constexpr std::array<AuroraBackend, 0> PreferredBackendOrder{};
 @@ -486,7 +486,7 @@
 
  bool begin_frame() noexcept { return begin_frame_window() && begin_frame_gx(); }

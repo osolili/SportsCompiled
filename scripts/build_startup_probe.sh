@@ -6,6 +6,9 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 check=false
 all_functions=false
 aurora_build=
+tennis_mod=
+tennis_overlay=
+binary=startup-probe
 static_link=false
 target_flags=()
 while (( $# )); do
@@ -13,16 +16,30 @@ while (( $# )); do
         --check) check=true; shift ;;
         --all-functions) all_functions=true; shift ;;
         --static) static_link=true; shift ;;
+        --tennis-mod)
+            tennis_mod=$(realpath -- "${2:?--tennis-mod requires a C++ source file}")
+            [[ -f $tennis_mod && $tennis_mod == *.cpp ]] || { echo "Expected a Tennis mod .cpp file." >&2; exit 2; }
+            binary=six-player-tennis
+            all_functions=true
+            shift 2 ;;
+        --tennis-overlay)
+            tennis_overlay=$(realpath -- "${2:?--tennis-overlay requires a C++ source file}")
+            [[ -f $tennis_overlay && $tennis_overlay == *.cpp ]] || { echo "Expected a Tennis overlay .cpp file." >&2; exit 2; }
+            shift 2 ;;
         --target)
             target_flags=("--target=${2:?--target requires a Clang target triple}")
             shift 2 ;;
         --aurora-build)
             aurora_build=${2:?--aurora-build requires a configured runtime/renderer CMake directory}
             shift 2 ;;
-        *) printf 'Usage: %s [--check] [--all-functions] [--target TRIPLE] [--static] [--aurora-build PATH]\n' "$0" >&2; exit 2 ;;
+        *) printf 'Usage: %s [--check] [--all-functions] [--target TRIPLE] [--static] [--aurora-build PATH] [--tennis-mod FILE.cpp [--tennis-overlay FILE.cpp]]\n' "$0" >&2; exit 2 ;;
     esac
 done
 
+if [[ -n $tennis_overlay && -z $tennis_mod ]]; then
+    echo "--tennis-overlay requires --tennis-mod." >&2
+    exit 2
+fi
 if [[ $(uname -s) != Linux ]]; then
     printf '%s\n' 'Build the startup probe on Linux.' >&2
     exit 2
@@ -32,8 +49,8 @@ cxx=${CXX:-clang++}
 target=$("$cxx" "${target_flags[@]}" -dumpmachine)
 output=work/rspe01_01/native-probe
 case "$target" in
-    aarch64*-linux-gnu*) cpu_flag=-mcpu=cortex-a72; output+=-aarch64 ;;
-    x86_64*-linux-gnu*) cpu_flag=-march=x86-64-v3 ;;
+    aarch64*-linux-gnu*) cpu_flag=-mcpu=cortex-a72; optimize=-O2; output+=-aarch64 ;;
+    x86_64*-linux-gnu*) cpu_flag=-march=x86-64; optimize=-O1 ;;
     *) printf 'Unsupported compiler target: %s\n' "$target" >&2; exit 2 ;;
 esac
 if $static_link && [[ -n $aurora_build ]]; then
@@ -57,14 +74,40 @@ if [[ ! -s "$generated/data_sections_init_blobs.S" ]]; then
     exit 2
 fi
 
-flags=("${target_flags[@]}" -std=c++20 -O1 "$cpu_flag" -fno-fast-math -ffp-contract=off
-       -ffunction-sections -fdata-sections -Iruntime "-I$runtime/include"
+runtime_include="$PWD/$runtime/include"
+if [[ $target == x86_64*-linux-gnu* ]]; then
+    compat_patch="$PWD/patches/wiicompiled-x86-64.patch"
+    compat_root="$PWD/$output/wiicompiled-$expected-$(git hash-object "$compat_patch")"
+    if [[ ! -d $compat_root ]]; then
+        mkdir -p "$output"
+        compat_tmp=$(mktemp -d "$PWD/$output/wiicompiled.XXXXXX")
+        trap 'rm -rf -- "$compat_tmp"' EXIT
+        git -C "$upstream" archive "$expected" runtime/include | tar -xf - -C "$compat_tmp"
+        GIT_CEILING_DIRECTORIES="$PWD/$output" \
+            git -C "$compat_tmp" apply --no-index "$compat_patch"
+        mv -T "$compat_tmp" "$compat_root"
+        trap - EXIT
+    fi
+    runtime_include="$compat_root/runtime/include"
+fi
+
+flags=("${target_flags[@]}" -std=c++20 "$optimize" "$cpu_flag" -fno-fast-math -ffp-contract=off
+       -ffunction-sections -fdata-sections -Iruntime "-I$runtime_include"
        "-I$runtime/third_party/libco")
+# The runner checks every mapping's alignment before it executes guest
+# code. All accepted kernels use the same flat access policy. Let Clang
+# fold it at each translated load and store, just as it does on x86-64.
+if [[ $target == aarch64*-linux-gnu* ]]; then
+    flags+=(-DMKW_GUEST_FLAT_FIXED_PAGE_SIZE=1)
+fi
 if [[ -n ${GCC_INSTALL_DIR:-} ]]; then
     flags+=("--gcc-install-dir=$GCC_INSTALL_DIR")
 fi
 
-sources=("$probe/probe.cpp" "$probe/dsu_client.cpp" "$probe/wiimote_linux.cpp" "runtime/hw/processor_interface.cpp"
+sources=("$probe/probe.cpp" "$probe/wiimote_linux.cpp" "runtime/hw/processor_interface.cpp"
+         "$probe/tennis_target_check.cpp" "runtime/tennis/player_ball.cpp" "runtime/tennis/intercept.cpp"
+         "runtime/tennis/shot.cpp" "runtime/tennis/movement.cpp" "runtime/hle/affine.cpp" "runtime/hle/rotation.cpp"
+         "runtime/hle/square_root.cpp" "runtime/hle/gx_transform.cpp" "runtime/hle/frustum.cpp" "runtime/hle/mesh.cpp"
          "runtime/hw/interrupt_controllers.cpp" "runtime/hw/audio_interface.cpp"
          "runtime/hw/ax_mixer.cpp" "runtime/hw/dsp_controller.cpp" "runtime/hw/mi_controller.cpp"
          "runtime/hw/exi_controller.cpp" "runtime/hw/si_controller.cpp" "runtime/hw/video_interface.cpp"
@@ -77,49 +120,24 @@ sources=("$probe/probe.cpp" "$probe/dsu_client.cpp" "$probe/wiimote_linux.cpp" "
          "$runtime/src/ppc_helpers.cpp" "$runtime/src/fpu_helpers.cpp"
          "$runtime/src/ppc_quantized.cpp"
          "$generated/data_sections_init.cpp" "$generated/data_sections_init_blobs.S")
+if [[ -n $tennis_mod ]]; then
+    sources+=("$tennis_mod")
+fi
 
 mkdir -p "$output/tmp" "$output/obj/runtime" "$output/obj/generated" "$output/obj/shards"
 export TMPDIR="$PWD/$output/tmp"
 if $all_functions; then
-    all_inc="$PWD/$output/all_guest_functions.inc"
-    unity_dir="$PWD/$output/unity_shards"
-    mkdir -p "$unity_dir"
-    python3 - "$PWD/$generated/functions" "$all_inc" "$unity_dir" <<'PY'
-import re, sys
-from pathlib import Path
-fn_dir, out_inc, unity_dir = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
-entries = []
-for p in fn_dir.iterdir():
-    m = re.fullmatch(r"func_([0-9A-Fa-f]{8})\.cpp", p.name)
-    if m:
-        addr = m.group(1).upper()
-        entries.append((int(addr, 16), addr))
-entries.sort()
-content = "".join(f"PROBE_FUNCTION({addr}, func_{addr})\n" for _, addr in entries)
-if not out_inc.exists() or out_inc.read_text() != content:
-    out_inc.write_text(content)
-
-shards = 72
-for idx in range(shards):
-    chunk = entries[idx::shards]
-    shard_path = unity_dir / f"unity_{idx:02d}.cpp"
-    body = "".join(f'#include "{fn_dir}/func_{addr}.cpp"\n' for _, addr in chunk)
-    if not shard_path.exists() or shard_path.read_text() != body:
-        shard_path.write_text(body)
-PY
+    python3 scripts/probe_function_table.py "$generated" "$output"
+    table="$output/all_guest_functions.inc"
     for shard in "$output/unity_shards"/unity_*.cpp; do
         sources+=("$shard")
     done
 else
-    pattern='^PROBE_FUNCTION\([A-F0-9]{8}, (func_[A-F0-9]{8})\)'
-    while IFS= read -r line; do
-        if [[ $line =~ $pattern ]]; then
-            sources+=("$generated/functions/${BASH_REMATCH[1]}.cpp")
-        elif [[ -n $line && $line != //* ]]; then
-            printf 'Invalid probe function: %s\n' "$line" >&2
-            exit 2
-        fi
-    done < "$probe/guest_functions.inc"
+    python3 scripts/probe_function_table.py "$generated" "$output" --subset "$probe/guest_functions.inc"
+    table="$output/subset_guest_functions.inc"
+    while IFS=' ,' read -r _ function _; do
+        sources+=("$generated/functions/$function.cpp")
+    done < "$table"
 fi
 
 export SPORTS_BUILD_CACHE_DIR=""
@@ -159,10 +177,12 @@ for src in "${sources[@]}"; do
         fi
     else
         safe=${src//\//_}
+        [[ $src != "$tennis_mod" ]] || safe=tennis_mod.cpp
         obj="$output/obj/runtime/${safe}.o"
         if [[ $src == runtime/startup_probe/probe.cpp ]]; then
             probe_suffix=""
             $all_functions && probe_suffix+=".all"
+            [[ -n $tennis_mod ]] && probe_suffix+=".mod"
             [[ -n $SPORTS_BUILD_CACHE_DIR ]] && probe_suffix+=".aurora"
             obj=${obj%.o}${probe_suffix}.o
         fi
@@ -174,14 +194,20 @@ done
 if (( ${#compile_jobs[@]} > 0 )); then
     jobs=${JOBS:-$(nproc)}
     [[ $jobs =~ ^[1-9][0-9]*$ ]] || { echo "JOBS must be a positive integer." >&2; exit 2; }
-    export SPORTS_ALL_FUNCTIONS_INC=""
-    $all_functions && export SPORTS_ALL_FUNCTIONS_INC="$all_inc"
+    export SPORTS_FUNCTION_TABLE="$PWD/$table"
+    export SPORTS_TENNIS_MOD_SOURCE="$tennis_mod"
+    export SPORTS_TENNIS_OVERLAY="$tennis_overlay"
     export SPORTS_SHARD_INCLUDE="$PWD/$generated/build_shards/base_common"
     printf '%s\0' "${compile_jobs[@]}" | xargs -0 -n 2 -P "$jobs" bash -c '
         cxx=$1; shift
         src=${@: -2:1}
         obj=${@: -1:1}
         flags=("${@:1:$#-2}")
+        # Optimize the host hot paths even with lighter desktop builds
+        # of the generated code. Retain strict guest floating-point behavior.
+        if [[ $src == runtime/* || $src == "$SPORTS_TENNIS_MOD_SOURCE" ]]; then
+            flags+=(-O2)
+        fi
         if [[ $src == *.c ]]; then
             c_flags=()
             for f in "${flags[@]}"; do
@@ -199,7 +225,9 @@ if (( ${#compile_jobs[@]} > 0 )); then
                 flags+=("-I$SPORTS_SHARD_INCLUDE")
             fi
             if [[ $src == runtime/startup_probe/probe.cpp ]]; then
-                [[ -n ${SPORTS_ALL_FUNCTIONS_INC:-} ]] && flags+=("-DSPORTS_GUEST_FUNCTIONS_INC=\"$SPORTS_ALL_FUNCTIONS_INC\"")
+                [[ -n $SPORTS_TENNIS_MOD_SOURCE ]] && flags+=(-DSPORTS_TENNIS_MOD)
+                [[ -n $SPORTS_BUILD_CACHE_DIR && -n $SPORTS_TENNIS_OVERLAY ]] && flags+=(-DSPORTS_TENNIS_OVERLAY)
+                flags+=("-DSPORTS_GUEST_FUNCTIONS_INC=\"$SPORTS_FUNCTION_TABLE\"")
                 [[ -n $SPORTS_BUILD_CACHE_DIR ]] && flags+=(-DSPORTS_ENABLE_AURORA "-DSPORTS_AURORA_CACHE_DIR=\"$SPORTS_BUILD_CACHE_DIR\"")
             fi
             "$cxx" "${flags[@]}" -c "$src" -o "$obj"
@@ -216,16 +244,21 @@ if $static_link; then
 fi
 if [[ -n $aurora_build ]]; then
     object_list="$PWD/$output/obj/aurora-objects.txt"
+    [[ -z $tennis_mod ]] || object_list="$PWD/$output/obj/aurora-mod-objects.txt"
     for obj in "${objects[@]}"; do
         printf '%s/%s\n' "$PWD" "$obj"
     done > "$object_list"
+    renderer_sources="$PWD/$probe/aurora_bridge.cpp;$PWD/$probe/host_audio.cpp;$PWD/$probe/remote_overlay.cpp"
+    [[ -z $tennis_overlay ]] || renderer_sources+=";$tennis_overlay"
     cmake -S runtime/renderer -B "$aurora_build" \
+        "-DSPORTS_STARTUP_PROBE_OUTPUT_NAME=$binary" \
+        "-DSPORTS_WIICOMPILED_INCLUDE_DIR=$runtime_include" \
         "-DSPORTS_STARTUP_PROBE_OBJECT_LIST=$object_list" \
-        "-DSPORTS_STARTUP_PROBE_SOURCES=$PWD/$probe/aurora_bridge.cpp;$PWD/$probe/host_audio.cpp"
+        "-DSPORTS_STARTUP_PROBE_SOURCES=$renderer_sources"
     cmake --build "$aurora_build" --target startup-probe
-    executable="$aurora_build/startup-probe"
+    executable="$aurora_build/$binary"
 else
-    executable="$output/startup-probe"
+    executable="$output/$binary"
     "$cxx" "${link_flags[@]}" "${objects[@]}" -o "$executable"
 fi
 printf 'Built %s\n' "$executable"

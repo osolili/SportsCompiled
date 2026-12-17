@@ -8,6 +8,8 @@ constexpr uint16_t kIrHalfSpacing = 48u;
 constexpr uint8_t kIrEnabled = 0x08u;
 constexpr uint8_t kAccelReportMode = 0x31u;
 constexpr uint8_t kIrReportMode = 0x33u;
+constexpr bool HasIr(uint8_t mode) { return mode == kIrReportMode || mode == 0x37; }
+constexpr bool HasExtension(uint8_t mode) { return mode == 0x32 || mode == 0x35 || mode == 0x37; }
 constexpr std::array<uint8_t, 3> kNominalAccel{0x80u, 0x80u, 0x9Au};
 
 } // namespace
@@ -82,6 +84,21 @@ std::array<uint8_t, 0x461> BtHciDevice::RemoteDeviceInfo(size_t remote_count) no
     return out;
 }
 
+void BtHciDevice::EnableNunchuk(size_t slot) {
+    if (remote_enabled_ && !open_ && slot < remote_count_) remotes_[slot].extension.attached = true;
+}
+
+void BtHciDevice::SetNunchukTables(size_t slot, const Nunchuk::Tables& tables) {
+    if (remote_enabled_ && slot < remote_count_) remotes_[slot].extension.SetTables(tables);
+}
+
+void BtHciDevice::SetNunchukSample(size_t slot, const Nunchuk::Sample& input) {
+    if (!remote_enabled_ || slot >= remote_count_) return;
+    auto& remote = remotes_[slot];
+    remote.extension.sample = input;
+    if (HasExtension(remote.report_mode)) remote.report_requested = true;
+}
+
 void BtHciDevice::SetRemoteButtons(size_t slot, uint16_t buttons) {
     if (remote_enabled_ && slot < remote_count_) {
         remotes_[slot].buttons = buttons & kCoreButtons;
@@ -117,7 +134,7 @@ void BtHciDevice::SetRemoteRawIr(size_t slot, std::span<const uint8_t> raw_ir12)
     }
     auto& remote = remotes_[slot];
     std::copy_n(raw_ir12.data(), 12u, remote.raw_ir.begin());
-    if (remote.report_mode == kIrReportMode) {
+    if (HasIr(remote.report_mode)) {
         remote.report_requested = true;
     }
 }
@@ -131,6 +148,7 @@ void BtHciDevice::PushRemoteInputSample(size_t slot, uint16_t buttons, std::arra
     RemoteInputSample sample;
     sample.buttons = buttons & kCoreButtons;
     sample.accel = accel;
+    sample.extension = remote.extension.sample;
     if (raw_ir12.size() == 12u) {
         std::copy_n(raw_ir12.data(), 12u, sample.raw_ir.begin());
         sample.has_raw_ir = true;
@@ -150,7 +168,7 @@ void BtHciDevice::SetRemoteAccel(size_t slot, uint8_t x, uint8_t y, uint8_t z) {
     }
     auto& remote = remotes_[slot];
     remote.accel = {x, y, z};
-    if (remote.report_mode == kAccelReportMode || remote.report_mode == kIrReportMode) {
+    if (remote.report_mode == kAccelReportMode || remote.report_mode == 0x35 || HasIr(remote.report_mode)) {
         remote.report_requested = true;
     }
 }
@@ -161,6 +179,8 @@ void BtHciDevice::ResetRemoteLink(RemoteState& remote) {
     }
     remote.l2cap_frame.clear();
     remote.pending_samples.clear();
+    remote.extension.ResetLink();
+    remote.read_extension = false;
     remote.read_address = 0u;
     remote.read_remaining = 0u;
     remote.buttons = 0u;
@@ -537,6 +557,37 @@ bool BtHciDevice::SendRemoteReport(const RemoteState& remote, uint8_t id,
     return SendRemoteData(remote, channel.guest_cid, body);
 }
 
+bool BtHciDevice::SendInputReport(RemoteState& remote, const RemoteInputSample& sample) {
+    std::array<uint8_t, 19> data;
+    data.fill(0xFF);
+    auto out = std::span{data};
+    const auto mode = remote.report_mode;
+    if (mode != 0x30 && mode != 0x32) std::copy(sample.accel.begin(), sample.accel.end(), out.begin());
+    if (HasIr(mode) && (remote.status_flags & kIrEnabled) && sample.has_raw_ir) {
+        if (mode == 0x37) {
+            const auto packed = PackBasicIr(sample.raw_ir);
+            std::copy(packed.begin(), packed.end(), out.begin() + 3);
+        } else {
+            std::copy(sample.raw_ir.begin(), sample.raw_ir.end(), out.begin() + 3);
+        }
+    }
+    size_t length = 0;
+    switch (mode) {
+    case 0x30: break;
+    case 0x31: length = 3; break;
+    case 0x33: length = 15; break;
+    case 0x32: length = 8; remote.extension.Read(0, out.first(8), sample.extension); break;
+    case 0x35: length = 19; remote.extension.Read(0, out.subspan(3), sample.extension); break;
+    case 0x37: length = 19; remote.extension.Read(0, out.subspan(13), sample.extension); break;
+    default: return false;
+    }
+    const auto saved = remote.buttons;
+    remote.buttons = sample.buttons;
+    const bool sent = SendRemoteReport(remote, mode, out.first(length));
+    remote.buttons = saved;
+    return sent;
+}
+
 void BtHciDevice::PumpRemoteReports(RemoteState& remote) {
     if (!remote.connected) {
         return;
@@ -581,7 +632,11 @@ void BtHciDevice::PumpRemoteReports(RemoteState& remote) {
         const uint16_t address = remote.read_address;
         std::array<uint8_t, 19> data{static_cast<uint8_t>((chunk - 1u) << 4),
                                      static_cast<uint8_t>(address >> 8), static_cast<uint8_t>(address)};
-        std::copy_n(remote.eeprom.data() + address, chunk, data.data() + 3);
+        if (remote.read_extension) {
+            remote.extension.Read(address, std::span{data}.subspan(3, chunk), remote.extension.sample);
+        } else {
+            std::copy_n(remote.eeprom.data() + address, chunk, data.data() + 3);
+        }
         if (!SendRemoteReport(remote, 0x21, data)) {
             break;
         }
@@ -589,41 +644,13 @@ void BtHciDevice::PumpRemoteReports(RemoteState& remote) {
         remote.read_remaining -= chunk;
     }
     while (!remote.pending_samples.empty() && acl_in_.size() < kAclBufferCount) {
-        const auto& sample = remote.pending_samples.front();
-        const uint16_t saved_buttons = remote.buttons;
-        remote.buttons = sample.buttons;
-        std::array<uint8_t, 15> data{};
-        std::copy(sample.accel.begin(), sample.accel.end(), data.begin());
-        if (remote.report_mode == kIrReportMode && (remote.status_flags & kIrEnabled) != 0u &&
-            sample.has_raw_ir) {
-            std::copy(sample.raw_ir.begin(), sample.raw_ir.end(), data.begin() + 3);
-        } else {
-            std::fill(data.begin() + 3, data.end(), 0xFFu);
-        }
-        const size_t size = remote.report_mode == kIrReportMode ? data.size() :
-                            remote.report_mode == kAccelReportMode ? 3u : 0u;
-        const bool sent =
-            size == 0u ? SendRemoteReport(remote, remote.report_mode, {}) :
-                         SendRemoteReport(remote, remote.report_mode, std::span{data}.first(size));
-        remote.buttons = saved_buttons;
-        if (!sent) {
-            break;
-        }
+        if (!SendInputReport(remote, remote.pending_samples.front())) break;
         remote.pending_samples.pop_front();
         remote.report_requested = false;
     }
     if (remote.report_requested && acl_in_.size() < kAclBufferCount) {
-        std::array<uint8_t, 15> data{};
-        std::copy(remote.accel.begin(), remote.accel.end(), data.begin());
-        std::fill(data.begin() + 3, data.end(), 0xFFu);
-        if (remote.report_mode == kIrReportMode && (remote.status_flags & kIrEnabled) != 0u) {
-            std::copy(remote.raw_ir.begin(), remote.raw_ir.end(), data.begin() + 3);
-        }
-        const size_t size = remote.report_mode == kIrReportMode ? data.size() :
-                            remote.report_mode == kAccelReportMode ? 3u : 0u;
-        if (SendRemoteReport(remote, remote.report_mode, std::span{data}.first(size))) {
-            remote.report_requested = false;
-        }
+        const RemoteInputSample latest{remote.buttons, remote.accel, remote.raw_ir, remote.extension.sample, true};
+        if (SendInputReport(remote, latest)) remote.report_requested = false;
     }
 }
 
@@ -903,7 +930,8 @@ void BtHciDevice::ReceiveRemoteReport(RemoteState& remote, RemoteChannel& channe
         break;
     case 0x12: // data report mode
         if (payload.size() != 4u ||
-            (payload[3] != 0x30u && payload[3] != 0x31u && payload[3] != kIrReportMode)) {
+            (payload[3] != 0x30u && payload[3] != 0x31u && payload[3] != kIrReportMode &&
+             !(remote.extension.attached && HasExtension(payload[3])))) {
             error = 0x07u;
         } else {
             remote.report_mode = payload[3];
@@ -914,7 +942,7 @@ void BtHciDevice::ReceiveRemoteReport(RemoteState& remote, RemoteChannel& channe
         const bool enabled = (flags & 4u) != 0u;
         const bool was_enabled = (remote.status_flags & kIrEnabled) != 0u;
         remote.status_flags = (remote.status_flags & ~kIrEnabled) | (enabled ? kIrEnabled : 0u);
-        if (enabled != was_enabled && remote.report_mode == kIrReportMode &&
+        if (enabled != was_enabled && HasIr(remote.report_mode) &&
             std::any_of(remote.raw_ir.begin(), remote.raw_ir.end(), [](uint8_t byte) { return byte != 0xFFu; })) {
             remote.report_requested = true;
         }
@@ -924,7 +952,8 @@ void BtHciDevice::ReceiveRemoteReport(RemoteState& remote, RemoteChannel& channe
         remote.status_flags = (remote.status_flags & ~0x04u) | (flags & 4u);
         break;
     case 0x15: { // status: LEDs/IR/speaker flags, reserved, protocol, battery
-        const std::array<uint8_t, 4> status{remote.status_flags, 0u, 0u, 0xC0u};
+        const uint8_t status_bits = remote.status_flags | (remote.extension.attached ? 2u : 0u);
+        const std::array<uint8_t, 4> status{status_bits, 0u, 0u, 0xC0u};
         if (SendRemoteReport(remote, 0x20, status)) {
             // WPAD requests status again after its EEPROM handshake. Provide
             // a fresh data sample once that handshake has finished.
@@ -943,6 +972,8 @@ void BtHciDevice::ReceiveRemoteReport(RemoteState& remote, RemoteChannel& channe
         if ((flags & 0x0Eu) == 0u && payload[3] == 0u &&
             static_cast<size_t>(address) + length <= remote.eeprom.size()) {
             std::copy_n(payload.data() + 7u, length, remote.eeprom.data() + address);
+        } else if ((flags & 0x04u) && payload[3] == 0xA4u) {
+            if (!remote.extension.Write(address, payload.subspan(7, length))) error = 0x08u;
         } else if ((flags & 0x04u) == 0u || (payload[3] != 0xA2u && payload[3] != 0xB0u)) {
             error = 0x08u;
         }
@@ -956,8 +987,11 @@ void BtHciDevice::ReceiveRemoteReport(RemoteState& remote, RemoteChannel& channe
         const uint16_t length = ReadBe16(payload.data() + 6u);
         // Rev 1 probes EEPROM 0x1770 to distinguish development hardware.
         // This is a retail fixture, so reject it and serve calibration at 0.
-        if ((flags & 0x0Eu) == 0u && payload[3] == 0u && length != 0u &&
-            static_cast<size_t>(address) + length <= remote.eeprom.size()) {
+        const bool extension = remote.extension.attached && (flags & 4) && payload[3] == 0xA4 &&
+                               address + length <= 256;
+        if (length != 0 && (extension || ((flags & 0x0Eu) == 0u && payload[3] == 0u &&
+            static_cast<size_t>(address) + length <= remote.eeprom.size()))) {
+            remote.read_extension = extension;
             remote.read_address = address;
             remote.read_remaining = length;
         } else {

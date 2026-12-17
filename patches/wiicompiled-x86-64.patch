@@ -1,0 +1,22 @@
+diff --git a/runtime/include/isa/ppc_isa_quantized.h b/runtime/include/isa/ppc_isa_quantized.h
+--- a/runtime/include/isa/ppc_isa_quantized.h
++++ b/runtime/include/isa/ppc_isa_quantized.h
+@@ -82,6 +82,7 @@
+ #if defined(__x86_64__)
+ inline __m128i PpcPsqSwapPairBytesInline(__m128i lanes)
+ {
++#if defined(__SSSE3__)
+     const __m128i order = _mm_setr_epi8(
+         static_cast<char>(7), static_cast<char>(6), static_cast<char>(5), static_cast<char>(4),
+         static_cast<char>(3), static_cast<char>(2), static_cast<char>(1), static_cast<char>(0),
+@@ -89,6 +90,10 @@
+         static_cast<char>(0x80), static_cast<char>(0x80), static_cast<char>(0x80), static_cast<char>(0x80),
+         static_cast<char>(0x80), static_cast<char>(0x80), static_cast<char>(0x80), static_cast<char>(0x80));
+     return _mm_shuffle_epi8(lanes, order);
++#else
++    const auto low = static_cast<uint64_t>(_mm_cvtsi128_si64(lanes));
++    return _mm_cvtsi64_si128(static_cast<long long>(__builtin_bswap64(low)));
++#endif
+ }
+ 
+ // Lane-local sNaN quieting; identical rule to PpcLoadPairPsqFloatBitsPackedInline.

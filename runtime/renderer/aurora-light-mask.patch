@@ -1,0 +1,20 @@
+--- a/regs.cpp
++++ b/regs.cpp
+@@ -804,7 +804,7 @@
+   } else {
+     chan.attnFn = GX_AF_SPOT;
+   }
+-  g_gxState.colorChannelState[chanId].lightMask = GX::LightMask{lightsLo | (lightsHi << 4)};
++  chan.lightMask = static_cast<u8>(lightsLo | (lightsHi << 4));
+ }
+ 
+ // Matrix index A (0x18)
+@@ -900,7 +900,7 @@
+     regs[r] = {xf_chan_color, DirtyUniform};
+   }
+   for (u8 r = 0x0E; r <= 0x11; ++r) {
+-    // Writes both the channel config (shader) and the light mask (uniform)
++    // Changing a mask changes the shader and the packed light uniforms.
+     regs[r] = {xf_chan_ctrl, DirtyPipeline | DirtyUniform};
+   }
+   regs[0x18] = {xf_mtx_index_a, DirtyImmediates};

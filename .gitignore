@@ -46,6 +46,8 @@
 /build-*/
 /generated/
 /local/
+/nand/
+/benchmarks/
 
 # Build output
 *.o

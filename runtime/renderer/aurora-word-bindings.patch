@@ -1,0 +1,133 @@
+--- a/frame.cpp
++++ b/frame.cpp
+@@ -2,6 +2,7 @@
+ #include "../gx/frame_interpolation.hpp"
+ #include "encoding.hpp"
+ #include "frame.hpp"
++#include "gx_word_textures.hpp"
+ 
+ #include "pipeline_cache.hpp"
+ #include "readback/readback.hpp"
+@@ -489,13 +490,20 @@
+ 
+   createBuffer(g_resources.uniformBuffer, wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst, UniformBufferSize,
+                "Shared Uniform Buffer");
+-  createBuffer(g_resources.vertexBuffer,
+-               wgpu::BufferUsage::Storage | wgpu::BufferUsage::Vertex | wgpu::BufferUsage::CopyDst, VertexBufferSize,
+-               "Shared Vertex Buffer");
++  if (word_textures::enabled()) {
++    createBuffer(g_resources.vertexBuffer, wgpu::BufferUsage::Vertex | wgpu::BufferUsage::CopyDst,
++                 VertexBufferSize, "Packed GX attributes");
++    g_resources.vertexWords = word_textures::create("GX vertex words", VertexBufferSize);
++    g_resources.arrayWords = word_textures::create("GX array words", StorageBufferSize);
++  } else {
++    createBuffer(g_resources.vertexBuffer,
++                 wgpu::BufferUsage::Storage | wgpu::BufferUsage::Vertex | wgpu::BufferUsage::CopyDst, VertexBufferSize,
++                 "Shared Vertex Buffer");
++    createBuffer(g_resources.storageBuffer, wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst, StorageBufferSize,
++                 "Shared Storage Buffer");
++  }
+   createBuffer(g_resources.indexBuffer, wgpu::BufferUsage::Index | wgpu::BufferUsage::CopyDst, IndexBufferSize,
+                "Shared Index Buffer");
+-  createBuffer(g_resources.storageBuffer, wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst, StorageBufferSize,
+-               "Shared Storage Buffer");
+ 
+   for (size_t i = 0; i < g_stagingBuffers.size(); ++i) {
+     const auto label = fmt::format("Staging Buffer {}", i);
+@@ -512,7 +520,7 @@
+   }
+ 
+   {
+-    constexpr std::array layoutEntries{
++    std::array layoutEntries{
+         // Vertex data buffer
+         wgpu::BindGroupLayoutEntry{
+             .binding = 0,
+@@ -533,6 +541,15 @@
+         },
+     };
+ 
++    if (word_textures::enabled()) {
++      for (auto& entry : layoutEntries) {
++        entry.buffer.type = wgpu::BufferBindingType::BindingNotUsed;
++        entry.texture = wgpu::TextureBindingLayout{
++            .sampleType = wgpu::TextureSampleType::Uint,
++            .viewDimension = wgpu::TextureViewDimension::e2D,
++        };
++      }
++    }
+     const wgpu::BindGroupLayoutDescriptor layoutDesc{
+         .label = "Static bind group layout",
+         .entryCount = layoutEntries.size(),
+@@ -540,7 +557,7 @@
+     };
+ 
+     g_resources.staticBindGroupLayout = g_device.CreateBindGroupLayout(&layoutDesc);
+-    const std::array entries{
++    std::array entries{
+         wgpu::BindGroupEntry{
+             .binding = 0,
+             .buffer = g_resources.vertexBuffer,
+@@ -551,6 +568,11 @@
+         },
+     };
+ 
++    if (word_textures::enabled()) {
++      entries[0].buffer = nullptr;
++      entries[0].textureView = g_resources.vertexWords.CreateView();
++      entries[1].textureView = g_resources.arrayWords.CreateView();
++    }
+     const wgpu::BindGroupDescriptor bindGroupDescriptor{
+         .label = "Static bind group",
+         .layout = g_resources.staticBindGroupLayout,
+@@ -573,11 +595,20 @@
+                     .hasDynamicOffset = true,
+                 },
+         },
+-    };
++        wgpu::BindGroupLayoutEntry{
++            .binding = 1,
++            .visibility = wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment,
++            .buffer = wgpu::BufferBindingLayout{
++                .type = wgpu::BufferBindingType::Uniform,
++                .hasDynamicOffset = true,
++            },
++        },
++    };
++    const size_t uniformCount = word_textures::enabled() ? 2 : 1;
+ 
+     const wgpu::BindGroupLayoutDescriptor layoutDesc{
+         .label = "Uniform bind group layout",
+-        .entryCount = layoutEntries.size(),
++        .entryCount = uniformCount,
+         .entries = layoutEntries.data(),
+     };
+ 
+@@ -588,12 +619,17 @@
+             .buffer = g_resources.uniformBuffer,
+             .size = gx::MaxUniformSize,
+         },
++        wgpu::BindGroupEntry{
++            .binding = 1,
++            .buffer = g_resources.uniformBuffer,
++            .size = sizeof(gx::DrawImmediateData),
++        },
+     };
+ 
+     const wgpu::BindGroupDescriptor bindGroupDescriptor{
+         .label = "Uniform bind group",
+         .layout = g_resources.uniformBindGroupLayout,
+-        .entryCount = entries.size(),
++        .entryCount = uniformCount,
+         .entries = entries.data(),
+     };
+ 
+@@ -641,6 +677,8 @@
+     g_freeEncoderTaskTypeSlots.clear();
+   }
+ 
++  g_resources.vertexWords = {};
++  g_resources.arrayWords = {};
+   g_resources.vertexBuffer = {};
+   g_resources.uniformBuffer = {};
+   g_resources.indexBuffer = {};

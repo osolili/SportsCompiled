@@ -1,0 +1,79 @@
+--- a/shader_info.cpp
++++ b/shader_info.cpp
+@@ -274,8 +274,11 @@
+     }
+   }
+ 
+-  // 10 position matrices, 10 texture matrices, 10 normal matrices.
+-  info.uniformSize += sizeof(Mat3x4<float>) * 30;
++  static_assert(MaxPnMtx == decltype(info.matrices)::positions);
++  static_assert(MaxPnMtx + MaxTexMtx == decltype(info.matrices)::slots);
++  if (info.indexAttr.test(GX_VA_PNMTXIDX)) {
++    info.matrices.UseVertexIndices();
++  }
+ 
+   for (int i = 0; i < config.tevStageCount; ++i) {
+     const auto& stage = config.tevStages[i];
+@@ -395,14 +398,20 @@
+       continue;
+     }
+     const auto& tcg = config.tcgs[i];
++    if (tcg.type == GX_TG_MTX2x4 || tcg.type == GX_TG_MTX3x4) {
++      if (info.indexAttr.test(GX_VA_TEX0MTXIDX + i)) {
++        info.matrices.UseVertexIndices();
++      } else if (tcg.mtx != GX_IDENTITY) {
++        info.matrices.UseTexture(tcg.mtx / 3);
++      }
++    }
+     if (tcg.postMtx != GX_PTIDENTITY) {
+       u32 postMtxIdx = (tcg.postMtx - GX_PTTEXMTX0) / 3;
+       info.usesPTTexMtx.set(postMtxIdx);
+     }
+   }
+-  if (info.usesPTTexMtx.any()) {
+-    info.uniformSize += sizeof(Mat3x4<float>) * MaxPTTexMtx;
+-  }
++  info.uniformSize += sizeof(Mat3x4<float>) * (info.matrices.PositionTextureCount() +
++                                                info.matrices.NormalCount() + info.usesPTTexMtx.count());
+   if (config.fogType != GX_FOG_NONE) {
+     info.usesFog = true;
+     info.uniformSize += sizeof(Fog);
+@@ -448,16 +457,19 @@
+   }
+   buf.append(proj);
+ 
+-  for (int i = 0; i < MaxPnMtx; i++) {
+-    buf.append(g_gxState.pnMtx[i].pos);
+-  }
+-
+-  for (int i = 0; i < MaxTexMtx; i++) {
+-    buf.append(g_gxState.texMtxs[i]);
+-  }
+-
+-  for (int i = 0; i < MaxPnMtx; i++) {
+-    buf.append(g_gxState.pnMtx[i].nrm);
++  const auto appendTransform = [&](unsigned index) {
++    if (index < MaxPnMtx) buf.append(g_gxState.pnMtx[index].pos);
++    else buf.append(g_gxState.texMtxs[index - MaxPnMtx]);
++  };
++  if (info.matrices.SinglePosition()) {
++    const auto current = std::min<u32>(g_gxState.currentPnMtx, MaxPnMtx + MaxTexMtx - 1);
++    appendTransform(current);
++    info.matrices.ForEachTexture(appendTransform);
++    buf.append(g_gxState.pnMtx[std::min<u32>(current, MaxPnMtx - 1)].nrm);
++  } else {
++    for (const auto& matrix : g_gxState.pnMtx) buf.append(matrix.pos);
++    for (const auto& matrix : g_gxState.texMtxs) buf.append(matrix);
++    for (const auto& matrix : g_gxState.pnMtx) buf.append(matrix.nrm);
+   }
+ 
+   for (int i = 0; i < info.loadsTevReg.size(); ++i) {
+@@ -504,7 +516,7 @@
+   }
+   if (info.usesPTTexMtx.any()) {
+     for (int i = 0; i < info.usesPTTexMtx.size(); ++i) {
+-      buf.append(g_gxState.ptTexMtxs[i]);
++      if (info.usesPTTexMtx.test(i)) buf.append(g_gxState.ptTexMtxs[i]);
+     }
+   }
+   if (info.usesFog) {

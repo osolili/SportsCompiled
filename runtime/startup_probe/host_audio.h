@@ -10,6 +10,8 @@ inline constexpr int kPcmFrameBytes = 4;
 
 // Called only on the probe thread. SDL owns the device consumer thread.
 bool StartHostAudio();
+bool CheckAudioOutput();
+void PauseHostAudio(bool pause);
 void StopHostAudio();
 void QueueHostAudio(std::span<const uint8_t> pcm);
 

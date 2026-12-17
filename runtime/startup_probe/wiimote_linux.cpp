@@ -8,8 +8,13 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <linux/hidraw.h>
+#include <linux/input.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <unistd.h>
 
 namespace sportscompiled::probe {
@@ -17,6 +22,11 @@ namespace sportscompiled::probe {
 namespace {
 
 constexpr uint16_t kCoreButtonMask = 0x9F1Fu;
+
+constexpr uint8_t ReportMode(WiimoteInput input) {
+    return input == WiimoteInput::Motion ? 0x31 : input == WiimoteInput::Nunchuk ? 0x37 : 0x33;
+}
+
 constexpr uint16_t kAfBluetooth = 31u;
 constexpr int kBtProtoL2cap = 0;
 constexpr uint16_t kPsmHidControl = 0x0011u;
@@ -30,10 +40,6 @@ struct SockAddrL2 {
     unsigned short l2_cid;
     uint8_t l2_bdaddr_type;
 };
-
-bool HasVisibleIrBytes(const std::array<uint8_t, 12>& ir) noexcept {
-    return std::any_of(ir.begin(), ir.end(), [](uint8_t b) { return b != 0xFFu; });
-}
 
 void UnpackBasicIrPair(std::span<const uint8_t> five_bytes, uint8_t* dst6) noexcept {
     if (five_bytes.size() < 5u) {
@@ -105,7 +111,7 @@ std::string ReadSmallFile(const std::filesystem::path& path) {
     return content;
 }
 
-std::vector<uint8_t> MakeIrRegisterWrite(uint32_t address, std::initializer_list<uint8_t> data) {
+std::vector<uint8_t> MakeRegisterWrite(uint32_t address, std::initializer_list<uint8_t> data) {
     std::vector<uint8_t> out{
         0x16u,
         0x04u, // register space (not EEPROM)
@@ -181,6 +187,18 @@ bool IsWiiRemoteHidrawUevent(std::string_view uevent) noexcept {
            upper.find("NINTENDO RVL-CNT-01") != std::string::npos;
 }
 
+IrObservation ReadIrDots(const std::array<uint8_t, 12>& raw) noexcept {
+    IrObservation visible;
+    for (size_t i = 0; i < raw.size(); i += 3) {
+        const unsigned high = raw[i + 2];
+        const IrDot dot{raw[i] | ((high & 0x30) << 4), raw[i + 1] | ((high & 0xC0) << 2)};
+        if (dot.x >= 1023 || dot.y == 0 || dot.y >= 768) continue;
+        const auto end = visible.dots.begin() + visible.count;
+        if (std::find(visible.dots.begin(), end, dot) == end) visible.dots[visible.count++] = dot;
+    }
+    return visible;
+}
+
 bool ParseWiimoteHidReport(std::span<const uint8_t> raw, WiimoteSample& out) noexcept {
     if (!raw.empty() && raw[0] == 0xA1u) {
         raw = raw.subspan(1u);
@@ -192,6 +210,15 @@ bool ParseWiimoteHidReport(std::span<const uint8_t> raw, WiimoteSample& out) noe
     WiimoteSample parsed;
     parsed.buttons = static_cast<uint16_t>((raw[1] | (static_cast<uint16_t>(raw[2]) << 8u)) &
                                            kCoreButtonMask);
+    if ((report_id == 0x35 || report_id == 0x37) && raw.size() >= 22) {
+        const auto offset = report_id == 0x37 ? 16 : 6;
+        std::copy_n(raw.begin() + offset, parsed.nunchuk.size(), parsed.nunchuk.begin());
+        const auto blank = [&](uint8_t byte) {
+            return std::all_of(parsed.nunchuk.begin(), parsed.nunchuk.end(),
+                               [byte](uint8_t value) { return value == byte; });
+        };
+        parsed.has_nunchuk = !blank(0) && !blank(0xFF);
+    }
     switch (report_id) {
     case 0x30u:
         out = parsed;
@@ -208,7 +235,7 @@ bool ParseWiimoteHidReport(std::span<const uint8_t> raw, WiimoteSample& out) noe
         parsed.has_accel = true;
         std::copy_n(raw.data() + 6u, 12u, parsed.raw_ir.begin());
         parsed.has_ir = true;
-        parsed.ir_visible = HasVisibleIrBytes(parsed.raw_ir);
+        parsed.ir_visible = ReadIrDots(parsed.raw_ir).count != 0;
         out = parsed;
         return true;
     case 0x35u:
@@ -224,7 +251,7 @@ bool ParseWiimoteHidReport(std::span<const uint8_t> raw, WiimoteSample& out) noe
         UnpackBasicIrPair(raw.subspan(6u, 5u), parsed.raw_ir.data());
         UnpackBasicIrPair(raw.subspan(11u, 5u), parsed.raw_ir.data() + 6u);
         parsed.has_ir = true;
-        parsed.ir_visible = HasVisibleIrBytes(parsed.raw_ir);
+        parsed.ir_visible = ReadIrDots(parsed.raw_ir).count != 0;
         out = parsed;
         return true;
     default:
@@ -233,19 +260,32 @@ bool ParseWiimoteHidReport(std::span<const uint8_t> raw, WiimoteSample& out) noe
 }
 
 std::vector<std::vector<uint8_t>> BuildWiimoteInitSequence(uint8_t player_slot,
-                                                           bool include_l2cap_prefix) {
-    const uint8_t led_mask = static_cast<uint8_t>(0x10u << (player_slot & 3u));
-    std::vector<std::vector<uint8_t>> seq{
-        {0x11u, led_mask},
-        {0x13u, 0x04u},
-        {0x1Au, 0x04u},
-        MakeIrRegisterWrite(0xB00030u, {0x08u}),
-        MakeIrRegisterWrite(0xB00000u, {0x02u, 0x00u, 0x00u, 0x71u, 0x01u, 0x00u, 0xAAu, 0x00u, 0x64u}),
-        MakeIrRegisterWrite(0xB0001Au, {0x63u, 0x03u}),
-        MakeIrRegisterWrite(0xB00033u, {0x03u}), // Extended IR mode
-        MakeIrRegisterWrite(0xB00030u, {0x08u}),
-        {0x12u, 0x04u, 0x33u}, // continuous buttons, acceleration and extended IR
-    };
+                                                           bool include_l2cap_prefix, WiimoteInput input) {
+    const uint8_t led_mask = kPlayerLeds[player_slot % kPlayerLeds.size()];
+    std::vector<std::vector<uint8_t>> seq{{0x11u, led_mask}};
+    if (input == WiimoteInput::Motion) {
+        // A remote might still have its IR camera on from the stock game.
+        // Each continuous input report shrinks from 18 to 6 bytes.
+        seq.insert(seq.end(), {{0x13, 0}, {0x1A, 0}});
+    } else {
+        const bool nunchuk = input == WiimoteInput::Nunchuk;
+        if (nunchuk) {
+            // Ask the attached extension to supply plain six-byte samples.
+            seq.push_back(MakeRegisterWrite(0xA400F0u, {0x55}));
+            seq.push_back(MakeRegisterWrite(0xA400FBu, {0}));
+        }
+        const uint8_t camera_mode = nunchuk ? 1 : 3;
+        seq.insert(seq.end(), {
+            {0x13u, 0x04u},
+            {0x1Au, 0x04u},
+            MakeRegisterWrite(0xB00030u, {0x08u}),
+            MakeRegisterWrite(0xB00000u, {0x02u, 0x00u, 0x00u, 0x71u, 0x01u, 0x00u, 0xAAu, 0x00u, 0x64u}),
+            MakeRegisterWrite(0xB0001Au, {0x63u, 0x03u}),
+            MakeRegisterWrite(0xB00033u, {camera_mode}),
+            MakeRegisterWrite(0xB00030u, {0x08u}),
+        });
+    }
+    seq.push_back({0x12, 0x04, ReportMode(input)});
     if (include_l2cap_prefix) {
         for (auto& cmd : seq) {
             cmd.insert(cmd.begin(), 0xA2u); // HID DATA (Output) on the interrupt channel, including -TR
@@ -258,7 +298,97 @@ WiimoteClient::~WiimoteClient() {
     Close();
 }
 
+bool WiimoteClient::WriteCommand(std::span<const uint8_t> command) noexcept {
+    const bool hidraw = hidraw_fd_ >= 0;
+    if (hidraw) command = command.subspan(1); // Linux supplies the HIDP prefix.
+    ssize_t written;
+    do {
+        written = hidraw ? ::write(hidraw_fd_, command.data(), command.size())
+                         : ::send(intr_fd_, command.data(), command.size(), MSG_NOSIGNAL);
+    } while (written < 0 && errno == EINTR);
+    if (written >= 0 && written != static_cast<ssize_t>(command.size())) errno = EIO;
+    return written == static_cast<ssize_t>(command.size());
+}
+
+bool WiimoteClient::SetPlayerLeds(uint8_t player_slot) noexcept {
+    if (!IsConnected() || player_slot >= kPlayerLeds.size()) return false;
+    if (!WriteCommand(std::array<uint8_t, 3>{0xA2, 0x11, kPlayerLeds[player_slot]})) return false;
+    player_slot_ = player_slot;
+    return true;
+}
+
+static std::filesystem::path SysfsNode(int fd) {
+    struct stat st{};
+    if (::fstat(fd, &st) || !S_ISCHR(st.st_mode)) return {};
+    return "/sys/dev/char/" + std::to_string(major(st.st_rdev)) + ":" + std::to_string(minor(st.st_rdev));
+}
+
+void WiimoteClient::EnableRumble() {
+    namespace fs = std::filesystem;
+    if (hidraw_fd_ < 0 || rumble_fd_ >= 0) return;
+    hidraw_devinfo hid{};
+    if (::ioctl(hidraw_fd_, HIDIOCGRAWINFO, &hid) || hid.bustype != BUS_BLUETOOTH ||
+        hid.vendor != 0x057e || (hid.product != 0x0306 && hid.product != 0x0330)) return;
+
+    // hid-wiimote creates the event node asynchronously after hidraw.
+    // Resolve the parent once and check the opened descriptor too, since a
+    // replacement during pairing can reuse either device number.
+    const auto node = SysfsNode(hidraw_fd_);
+    if (node.empty()) return;
+    std::error_code ec;
+    const auto root = fs::canonical(node / "device", ec);
+    if (ec) return;
+    const auto uevent = ReadSmallFile(root / "uevent");
+    if (!IsWiiRemoteHidrawUevent(uevent) || (!hid_identity_.empty() &&
+        uevent.find("\nHID_UNIQ=" + hid_identity_ + "\n") == std::string::npos)) return;
+    for (fs::directory_iterator inputs(root / "input", ec), end; !ec && inputs != end; inputs.increment(ec)) {
+        if (ReadSmallFile(inputs->path() / "name") != "Nintendo Wii Remote\n") continue;
+        std::error_code err;
+        for (fs::directory_iterator events(inputs->path(), err); !err && events != end; events.increment(err)) {
+            const auto name = events->path().filename().string();
+            if (!name.starts_with("event")) continue;
+            const int fd = ::open(("/dev/input/" + name).c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+            if (fd < 0) continue;
+            input_id id{};
+            ff_effect effect{};
+            effect.type = FF_RUMBLE;
+            effect.id = -1;
+            effect.u.rumble.strong_magnitude = 0xffff;
+            effect.replay.length = 55;
+            if (fs::equivalent(events->path(), SysfsNode(fd), err) && !::ioctl(fd, EVIOCGID, &id) &&
+                id.bustype == hid.bustype && id.vendor == hid.vendor && id.product == hid.product &&
+                !::ioctl(fd, EVIOCSFF, &effect)) {
+                rumble_fd_ = fd;
+                rumble_effect_ = static_cast<uint16_t>(effect.id);
+                retry_rumble_at_ = {};
+                return;
+            }
+            ::close(fd);
+        }
+    }
+    if (rumble_retries_++ < 5) retry_rumble_at_ = Clock::now() + std::chrono::milliseconds{500};
+}
+
+bool WiimoteClient::PulseRumble() noexcept {
+    if (rumble_fd_ < 0) return false;
+    input_event event{};
+    event.type = EV_FF;
+    event.code = rumble_effect_;
+    event.value = 1;
+    ssize_t n;
+    do {
+        n = ::write(rumble_fd_, &event, sizeof(event));
+    } while (n < 0 && errno == EINTR);
+    return n == sizeof(event);
+}
+
 void WiimoteClient::Close() noexcept {
+    if (rumble_fd_ >= 0) {
+        ::close(rumble_fd_); // Removes the effect and stops any outstanding pulse.
+        rumble_fd_ = -1;
+    }
+    retry_rumble_at_ = {};
+    rumble_retries_ = 0;
     if (hidraw_fd_ >= 0) {
         ::close(hidraw_fd_);
         hidraw_fd_ = -1;
@@ -273,33 +403,39 @@ void WiimoteClient::Close() noexcept {
     }
     active_target_.clear();
     desc_.clear();
-    has_last_state_ = false;
+    restore_mode_at_ = next_mode_write_ = {};
 }
 
-bool WiimoteClient::SendInitSequence(bool l2cap_prefix) noexcept {
-    const int fd = l2cap_prefix ? intr_fd_ : hidraw_fd_;
-    if (fd < 0) {
-        return false;
+void WiimoteClient::RestoreReportMode() noexcept {
+    if (!IsConnected() || restore_mode_at_ == Clock::time_point{}) return;
+    const auto now = Clock::now();
+    if (now < restore_mode_at_ || now < next_mode_write_) return;
+    next_mode_write_ = now + std::chrono::milliseconds{250};
+    if (WriteCommand(std::array<uint8_t, 4>{0xA2, 0x12, 0x04, ReportMode(input_)})) {
+        restore_mode_at_ = {};
+    } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+        std::fprintf(stderr, "[wiimote] cannot restore input on %s: %s\n",
+                     active_target_.c_str(), std::strerror(errno));
+        Close();
     }
-    const auto cmds = BuildWiimoteInitSequence(player_slot_, l2cap_prefix);
+}
+
+bool WiimoteClient::SendInitSequence() noexcept {
+    if (!IsConnected()) return false;
+    const auto cmds = BuildWiimoteInitSequence(player_slot_, true, input_);
     for (size_t i = 0; i < cmds.size(); ++i) {
         const auto& cmd = cmds[i];
-        ssize_t written;
-        do {
-            written = l2cap_prefix ? ::send(fd, cmd.data(), cmd.size(), MSG_NOSIGNAL) :
-                                     ::write(fd, cmd.data(), cmd.size());
-        } while (written < 0 && errno == EINTR);
-        if (written != static_cast<ssize_t>(cmd.size())) {
+        const auto report = cmd[1];
+        if (!WriteCommand(cmd)) {
             std::fprintf(stderr, "[wiimote] player %u on %s: setup command %zu/%zu "
                          "(report 0x%02x) failed: %s\n",
                          static_cast<unsigned>(player_slot_) + 1u, active_target_.c_str(),
-                         i + 1, cmds.size(), static_cast<unsigned>(cmd[l2cap_prefix ? 1 : 0]),
-                         written < 0 ? std::strerror(errno) : "incomplete report write");
+                         i + 1, cmds.size(), static_cast<unsigned>(report), std::strerror(errno));
             Close();
             return false;
         }
-        // Small gap between IR camera register writes matches Wii WPAD timing.
-        if (i >= 2u && i + 1 < cmds.size()) {
+        // Allow time for each register write before the next command.
+        if (report == 0x16 || (report == 0x1A && input_ != WiimoteInput::Motion)) {
             ::usleep(10000);
         }
     }
@@ -318,10 +454,34 @@ bool WiimoteClient::OpenHidrawPath(const std::string& path) {
         }
         return false;
     }
+    // The device node can be reused while a controller is out of range.
+    // Never send setup commands to a different remote in that case.
+    std::array<char, 128> identity{};
+    if (::ioctl(fd, HIDIOCGRAWUNIQ(identity.size() - 1), identity.data()) < 0) identity[0] = 0;
+    if (!hid_identity_.empty() && hid_identity_ != identity.data()) {
+        ::close(fd);
+        return false;
+    }
     hidraw_fd_ = fd;
     active_target_ = path;
     desc_ = path;
-    return SendInitSequence(false);
+    if (!SendInitSequence()) return false;
+    hid_identity_ = identity.data();
+    return true;
+}
+
+static bool IsClaimed(const std::string& target, const std::vector<std::string>& claimed) {
+    for (const auto& other : claimed) {
+        if (target == other) return true;
+        if (target.starts_with('/') && other.starts_with('/')) {
+            std::error_code ec;
+            if (std::filesystem::equivalent(target, other, ec)) return true;
+        } else {
+            std::array<uint8_t, 6> a{}, b{};
+            if (ParseBluetoothMac(target, a) && ParseBluetoothMac(other, b) && a == b) return true;
+        }
+    }
+    return false;
 }
 
 bool WiimoteClient::OpenAutoHidraw(const std::vector<std::string>& claimed_paths) {
@@ -341,7 +501,7 @@ bool WiimoteClient::OpenAutoHidraw(const std::vector<std::string>& claimed_paths
     }
     std::sort(candidates.begin(), candidates.end());
     for (const auto& dev_path : candidates) {
-        if (std::find(claimed_paths.begin(), claimed_paths.end(), dev_path) != claimed_paths.end()) {
+        if (IsClaimed(dev_path, claimed_paths)) {
             continue;
         }
         if (OpenHidrawPath(dev_path)) {
@@ -369,17 +529,22 @@ bool WiimoteClient::OpenBluezL2cap(const std::string& mac) {
     intr_fd_ = intr;
     active_target_ = mac;
     desc_ = "L2CAP " + mac;
-    return SendInitSequence(true);
+    return SendInitSequence();
 }
 
 bool WiimoteClient::Open(std::string_view spec, uint8_t player_slot,
-                         const std::vector<std::string>& claimed_paths) {
+                         const std::vector<std::string>& claimed_paths, WiimoteInput input) {
     Close();
     if (!ParseWiimoteSpec(spec, transport_, target_)) {
         return false;
     }
-    spec_ = std::string(spec);
-    player_slot_ = player_slot & 3u;
+    if (transport_ != WiimoteTransport::AutoHidraw && IsClaimed(target_, claimed_paths)) {
+        std::fprintf(stderr, "[wiimote] %s already belongs to another player\n", target_.c_str());
+        return false;
+    }
+    hid_identity_.clear();
+    player_slot_ = player_slot;
+    input_ = input;
     last_scan_ = Clock::now();
     switch (transport_) {
     case WiimoteTransport::AutoHidraw:
@@ -395,20 +560,32 @@ bool WiimoteClient::Open(std::string_view spec, uint8_t player_slot,
     return false;
 }
 
+bool WiimoteClient::Reconnect(const std::vector<std::string>& claimed_paths) {
+    if (IsConnected()) return true;
+    const auto now = Clock::now();
+    if (now - last_scan_ < std::chrono::seconds(1)) return false;
+    last_scan_ = now;
+    if (transport_ == WiimoteTransport::AutoHidraw || !hid_identity_.empty())
+        return OpenAutoHidraw(claimed_paths);
+    if (IsClaimed(target_, claimed_paths)) return false;
+    if (transport_ == WiimoteTransport::HidrawPath) return OpenHidrawPath(target_);
+    return OpenBluezL2cap(target_);
+}
+
 bool WiimoteClient::Poll(std::vector<WiimoteSample>& out,
                          const std::vector<std::string>& claimed_paths) {
     out.clear();
-    const auto now = Clock::now();
     if (!IsConnected()) {
-        if (transport_ == WiimoteTransport::AutoHidraw &&
-            (now - last_scan_ >= std::chrono::seconds(2))) {
-            last_scan_ = now;
-            if (OpenAutoHidraw(claimed_paths)) {
-                std::fprintf(stderr, "[wiimote] connected slot %u via %s\n",
-                             static_cast<unsigned>(player_slot_ + 1u), active_target_.c_str());
-            }
+        if (transport_ == WiimoteTransport::AutoHidraw && Reconnect(claimed_paths)) {
+            std::fprintf(stderr, "[wiimote] connected slot %u via %s\n",
+                         static_cast<unsigned>(player_slot_ + 1u), active_target_.c_str());
         }
         return false;
+    }
+
+    if (retry_rumble_at_ != Clock::time_point{} && Clock::now() >= retry_rumble_at_) {
+        retry_rumble_at_ = {};
+        EnableRumble();
     }
 
     // Drain any control-channel HID handshake ACKs so the L2CAP socket buffer stays clear.
@@ -437,22 +614,23 @@ bool WiimoteClient::Poll(std::vector<WiimoteSample>& out,
             Close();
             break;
         }
-        WiimoteSample sample;
-        if (ParseWiimoteHidReport({buf.data(), static_cast<size_t>(n)}, sample)) {
-            if (!sample.has_accel && has_last_state_) {
-                sample.accel = last_state_.accel;
-                sample.has_accel = last_state_.has_accel;
-            }
-            if (!sample.has_ir && has_last_state_) {
-                sample.raw_ir = last_state_.raw_ir;
-                sample.has_ir = last_state_.has_ir;
-                sample.ir_visible = last_state_.ir_visible;
-            }
-            last_state_ = sample;
-            has_last_state_ = true;
-            out.push_back(sample);
+        auto raw = std::span<const uint8_t>{buf.data(), static_cast<size_t>(n)};
+        if (raw.front() == 0xA1) raw = raw.subspan(1);
+        if (raw.size() < 3) continue;
+        const auto id = raw.front();
+        if (id != ReportMode(input_)) {
+            // A status report resets the data reporting mode. Linux also
+            // selects its own mode after a status change. Let it finish,
+            // then reassert continuous reporting without stalling the game
+            // or re-running the camera setup for every connected player.
+            if ((id == 0x20 || (id >= 0x30 && id <= 0x3F)) && restore_mode_at_ == Clock::time_point{})
+                restore_mode_at_ = Clock::now() + std::chrono::milliseconds{40};
+            continue;
         }
+        WiimoteSample sample;
+        if (ParseWiimoteHidReport(raw, sample)) out.push_back(sample);
     }
+    RestoreReportMode();
     return !out.empty();
 }
 

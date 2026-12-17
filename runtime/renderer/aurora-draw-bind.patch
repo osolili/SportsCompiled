@@ -1,0 +1,47 @@
+--- a/pipeline.cpp
++++ b/pipeline.cpp
+@@ -1,4 +1,5 @@
+ #include "pipeline.hpp"
++#include "../gfx/gx_word_textures.hpp"
+ #include "frame_interpolation.hpp"
+ 
+ #include "../gfx/encoding.hpp"
+@@ -22,6 +23,14 @@
+   const auto create = [&](const PipelineOptions& options, const char* passName) {
+     const auto shader = build_shader(config.shaderConfig, layout, options.dstAlphaMode);
+     const auto label = fmt::format("GX Pipeline {:x} {}", hash, passName);
++    const auto stride = config.shaderConfig.vtxStride;
++    if (gfx::word_textures::vertex_bytes(stride, config.shaderConfig.lineMode)) {
++      wgpu::VertexAttribute bytes[4]{};
++      for (u32 i = 0; i < stride / 4u; ++i)
++        bytes[i] = wgpu::VertexAttribute{.format = wgpu::VertexFormat::Uint8x4, .offset = i * 4u, .shaderLocation = i};
++      const wgpu::VertexBufferLayout inputs{.arrayStride = stride, .attributeCount = stride / 4u, .attributes = bytes};
++      return build_pipeline(config, layout, options, {&inputs, 1}, shader, label.c_str());
++    }
+     return build_pipeline(config, layout, options, {}, shader, label.c_str());
+   };
+ 
+@@ -90,7 +99,9 @@
+   }
+   const auto& pipeline = state.pipeline;
+   const auto& resources = gfx::detail::resources();
+-  if (!state.hasImmediates || std::memcmp(&state.immediates, &data.immediateData, sizeof(data.immediateData)) != 0) {
++  const bool dynamicImmediates = data.immediateUniformOffset != UINT32_MAX;
++  if (!dynamicImmediates &&
++      (!state.hasImmediates || std::memcmp(&state.immediates, &data.immediateData, sizeof(data.immediateData)) != 0)) {
+     pass.SetImmediates(0, &data.immediateData, sizeof(data.immediateData));
+     state.immediates = data.immediateData;
+     state.hasImmediates = true;
+@@ -99,7 +110,11 @@
+   if (const int slot = g_interpolationEncodeSlot; slot >= 0 && data.interpUniformBase != UINT32_MAX) {
+     uniformOffset = data.interpUniformBase + static_cast<uint32_t>(slot) * gfx::align_uniform(data.uniformRange.size);
+   }
+-  if (uniformOffset != state.uniformOffset) {
++  if (dynamicImmediates) {
++    pass.SetVertexBuffer(0, resources.vertexBuffer, data.vertRange.offset);
++    const uint32_t offsets[] = {uniformOffset, data.immediateUniformOffset};
++    pass.SetBindGroup(1, resources.uniformBindGroup, 2, offsets);
++  } else if (uniformOffset != state.uniformOffset) {
+     pass.SetBindGroup(1, resources.uniformBindGroup, 1, &uniformOffset);
+     state.uniformOffset = uniformOffset;
+   }

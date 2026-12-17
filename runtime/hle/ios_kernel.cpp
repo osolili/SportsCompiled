@@ -192,7 +192,7 @@ void IosKernel::Reset() {
     for (auto& slot : fds_) {
         slot = FdSlot{};
     }
-    sysconf_ = BuildDefaultSysconf(remote_fixture_, remote_count_);
+    sysconf_ = BuildDefaultSysconf(remote_fixture_, remote_count_, sensor_bar_);
     setting_txt_ = BuildDefaultSettingTxt();
     SeedDefaultNandDirs();
     nand_host_dir_.clear();
@@ -297,26 +297,28 @@ bool IosKernel::RemoveHostPath(const std::string& virtual_path) const {
     return !ec;
 }
 
-void IosKernel::EnableRemoteFixture(size_t remote_count) {
+void IosKernel::EnableRemoteFixture(size_t remote_count, SensorBar bar) {
     remote_fixture_ = true;
     remote_count_ = std::clamp<size_t>(remote_count, 1u, BtHciDevice::kMaxRemotes);
-    sysconf_ = BuildDefaultSysconf(true, remote_count_);
+    sensor_bar_ = bar;
+    sysconf_ = BuildDefaultSysconf(true, remote_count_, sensor_bar_);
     bt_hci_.EnableRemoteFixture(true, remote_count_);
 }
 
-std::vector<uint8_t> IosKernel::BuildDefaultSysconf(bool remote_fixture, size_t remote_count) {
+std::vector<uint8_t> IosKernel::BuildDefaultSysconf(bool remote_fixture, size_t remote_count, SensorBar bar) {
     struct SysconfEntry {
         uint8_t type;
         const char* name;
         uint8_t value;
     };
-    static constexpr SysconfEntry kDefaults[] = {
+    const SysconfEntry kDefaults[] = {
         {kScTypeByte, "IPL.AR", 0},   // 4:3
         {kScTypeBool, "IPL.E60", 0},  // 60Hz off
         {kScTypeByte, "IPL.LNG", 1},  // English
         {kScTypeByte, "IPL.PGS", 0},  // Interlaced
         {kScTypeByte, "IPL.SND", 1},  // Stereo
         {kScTypeByte, "IPL.SSV", 0},  // Screen saver off
+        {kScTypeByte, "BT.BAR", static_cast<uint8_t>(bar)},
     };
 
     std::vector<uint8_t> buf(kSysconfSize, 0);

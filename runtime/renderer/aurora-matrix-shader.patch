@@ -1,0 +1,51 @@
+--- a/shader.cpp
++++ b/shader.cpp
+@@ -1143,7 +1143,8 @@
+ 
+     vidxAttr = "in_vidx"sv;
+   } else if (config.attrs[GX_VA_PNMTXIDX].attrType == GX_NONE) {
+-    vtxXfrAttrsPre += "\n    let in_pnmtxidx = imm.current_pnmtx;";
++    vtxXfrAttrsPre += info.matrices.SinglePosition() ? "\n    let in_pnmtxidx = 0u;"
++                                                    : "\n    let in_pnmtxidx = imm.current_pnmtx;";
+   }
+ 
+   // Load vertex attributes
+@@ -1228,8 +1229,8 @@
+   }
+ 
+   uniBufAttrs += "\n    proj: mat4x4f,";
+-  uniBufAttrs += fmt::format("\n    postex_mtx: array<mat3x4f, {}>,", MaxPnMtx + MaxTexMtx);
+-  uniBufAttrs += fmt::format("\n    nrm_mtx: array<mat3x4f, {}>,", MaxPnMtx);
++  uniBufAttrs += fmt::format("\n    postex_mtx: array<mat3x4f, {}>,", info.matrices.PositionTextureCount());
++  uniBufAttrs += fmt::format("\n    nrm_mtx: array<mat3x4f, {}>,", info.matrices.NormalCount());
+   std::string fragmentFnPre;
+   std::string fragmentFn;
+ 
+@@ -1424,7 +1425,7 @@
+       } else if (tcg.mtx == GX_IDENTITY) {
+         vtxXfrAttrs += fmt::format("\n    var tc{0}_tmp = tc{0}.xyz;", i);
+       } else {
+-        u32 texMtxIdx = (tcg.mtx) / 3;
++        const auto texMtxIdx = info.matrices.TextureIndex(tcg.mtx / 3);
+         vtxXfrAttrs += fmt::format("\n    var tc{0}_tmp = tc{0} * ubuf.postex_mtx[{1}];", i, texMtxIdx);
+       }
+ 
+@@ -1442,7 +1443,8 @@
+     if (tcg.postMtx == GX_PTIDENTITY) {
+       vtxXfrAttrs += fmt::format("\n    var tc{0}_proj = tc{0}_tmp;", i);
+     } else {
+-      u32 postMtxIdx = (tcg.postMtx - GX_PTTEXMTX0) / 3;
++      const auto slot = (tcg.postMtx - GX_PTTEXMTX0) / 3;
++      const auto postMtxIdx = std::popcount(info.usesPTTexMtx.to_ulong() & ((1ul << slot) - 1));
+       vtxXfrAttrs +=
+           fmt::format("\n    var tc{0}_proj = vec4f(tc{0}_tmp.xyz, 1.0) * ubuf.postmtx[{1}];", i, postMtxIdx);
+     }
+@@ -1719,7 +1721,7 @@
+   }
+ 
+   if (info.usesPTTexMtx.any()) {
+-    uniBufAttrs += fmt::format("\n    postmtx: array<mat3x4f, {}>,", MaxPTTexMtx);
++    uniBufAttrs += fmt::format("\n    postmtx: array<mat3x4f, {}>,", info.usesPTTexMtx.count());
+   }
+ 
+   std::string fogDepth = "in.pos.z";

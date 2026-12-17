@@ -1,0 +1,16 @@
+--- a/gx.hpp
++++ b/gx.hpp
+@@ -1,4 +1,5 @@
+ #pragma once
++#include "gx_matrix_layout.hpp"
+ #include <dolphin/gx.h>
+ #include <aurora/math.hpp>
+ 
+@@ -557,6 +558,7 @@
+ };
+ // Output info from shader generation
+ struct ShaderInfo {
++  sportscompiled::renderer::MatrixLayout matrices;
+   std::bitset<MaxTexCoord> sampledTexCoords;
+   std::bitset<MaxTextures> sampledTextures;
+   std::bitset<MaxKColors> sampledKColors;

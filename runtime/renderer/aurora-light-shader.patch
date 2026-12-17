@@ -1,0 +1,92 @@
+--- a/shader.cpp
++++ b/shader.cpp
+@@ -897,7 +897,8 @@
+   return "vec4f(1.0)"s;
+ }
+ 
+-auto lighting_func(const ShaderConfig& config, const ColorChannelConfig& cc, u8 i, bool alpha) -> std::string {
++auto lighting_func(const ShaderConfig& config, const ShaderInfo& info, const ColorChannelConfig& cc, u8 i, bool alpha)
++    -> std::string {
+   std::string_view swizzle = alpha ? ".a"sv : ".rgb"sv;
+   std::string_view intType = alpha ? "i32"sv : "vec3i"sv;
+   std::string_view intZero = alpha ? "0"sv : "vec3i(0)"sv;
+@@ -985,22 +986,29 @@
+   const auto outputValue =
+       alpha ? fmt::format("f32((material * (lacc + (lacc >> {}))) >> {}) / 255.0", shift7, shift8)
+             : fmt::format("vec4f(vec3f((material * (lacc + (lacc >> {}))) >> {}) / 255.0, 1.0)", shift7, shift8);
++  // Each channel reads a fixed subset of at most eight lights. Emit
++  // constant indices in GX order. Mesa can then issue direct uniform
++  // loads without a mask test or a dynamically indexed loop per vertex.
++  std::string contributions;
++  info.lights.ForEach([&](unsigned slot) {
++    if ((cc.lightMask & (1u << slot)) == 0) return;
++    contributions += fmt::format(R"""(
++      {{
++          let light = ubuf.lights[{0}];{1}
++          var attn: f32;{2}
++          let diff = {3};
++          lighting = lighting + {4}(round(attn * diff * light.color{5} * 255.0));
++      }})""",
++                                 info.lights.Index(slot), lightDirSetup, lightAttnFn, lightDiffFn, intType, swizzle);
++  });
+   return fmt::format(R"""(
+     {{
+-      var lighting = {8}(round({4}{6} * 255.0));
+-      for (var i = 0u; i < {1}u; i++) {{
+-          if ((ubuf.lightState{0}{7} & (1u << i)) == 0u) {{ continue; }}
+-          var light = ubuf.lights[i];{5}
+-          var attn: f32;{2}
+-          var diff = {3};
+-          lighting = lighting + {8}(round(attn * diff * light.color{6} * 255.0));
+-      }}
+-      let lacc = clamp(lighting, {9}, {10});
+-      let material = {8}(round({11}{6} * 255.0));
+-      {12} = {13};
++      var lighting = {0}(round({1}{2} * 255.0));{3}
++      let lacc = clamp(lighting, {4}, {5});
++      let material = {0}(round({6}{2} * 255.0));
++      {7} = {8};
+     }})""",
+-                     i, GX::MaxLights, lightAttnFn, lightDiffFn, ambSrc, lightDirSetup, swizzle,
+-                     alpha ? "a"sv : ""sv, intType, intZero, intMax, matSrc, outputTarget, outputValue);
++                     intType, ambSrc, swizzle, contributions, intZero, intMax, matSrc, outputTarget, outputValue);
+ }
+ 
+ absl::flat_hash_set<gfx::ShaderRef> s_seenShaders;
+@@ -1312,14 +1320,8 @@
+     }
+   }
+ 
+-  if (info.lightingEnabled) {
+-    uniBufAttrs += fmt::format(FMT_STRING(R"""(
+-    lights: array<Light, {}>,
+-    lightState0: u32,
+-    lightState1: u32,
+-    lightState0a: u32,
+-    lightState1a: u32,)"""),
+-                               GX::MaxLights);
++  if (info.lights.Count()) {
++    uniBufAttrs += fmt::format("\n    lights: array<Light, {}>,", info.lights.Count());
+     uniformPre +=
+         "\n"
+         "struct Light {\n"
+@@ -1356,8 +1358,8 @@
+     }
+ 
+     vtxOutAttrs += fmt::format("\n    @location({}) cc{}: vec4f,", vtxOutIdx++, i);
+-    vtxXfrAttrs += lighting_func(config, cc, i, false);
+-    vtxXfrAttrs += lighting_func(config, cca, i, true);
++    vtxXfrAttrs += lighting_func(config, info, cc, i, false);
++    vtxXfrAttrs += lighting_func(config, info, cca, i, true);
+     fragmentFnPre += fmt::format("\n    var rast{0} = in.cc{0};", i);
+   }
+ 
+@@ -1389,7 +1391,7 @@
+           "\n    let bump_bin{0} = vec4f(in_binrm, 0.0) * ubuf.nrm_mtx[in_pnmtxidx];"
+           "\n    out.tex{0}_uv = tc{2}_proj.xy + vec2f(dot(bump_ldir{0}, bump_tan{0}), dot(bump_ldir{0}, "
+           "bump_bin{0}));",
+-          i, lightIdx, tcg.embossSrc);
++          i, info.lights.Index(lightIdx), tcg.embossSrc);
+       fragmentFnPre += fmt::format("\n    var tex{0}_uv = in.tex{0}_uv.xy;", i);
+       continue;
+     }

@@ -11,6 +11,9 @@ set(SPORTS_AURORA_SOURCE_DIR "${SPORTS_ROOT}/third_party/wiicompiled/aurora-main
 set(SPORTS_STARTUP_PROBE_OBJECTS "" CACHE STRING "Absolute startup-probe object paths (CMake list)")
 set(SPORTS_STARTUP_PROBE_OBJECT_LIST "" CACHE FILEPATH "Manifest of startup-probe object paths, one absolute path per line")
 set(SPORTS_STARTUP_PROBE_SOURCES "" CACHE STRING "Additional startup-probe source paths (CMake list)")
+set(SPORTS_STARTUP_PROBE_OUTPUT_NAME "startup-probe" CACHE STRING "Filename for the native runner")
+set(SPORTS_WIICOMPILED_INCLUDE_DIR "${SPORTS_ROOT}/third_party/wiicompiled/runtime/include" CACHE PATH
+    "WiiCompiled runtime headers used to compile the probe objects")
 option(SPORTS_BUILD_AURORA_SMOKE "Build the X11 presentation smoke fixture" ON)
 
 find_package(Git REQUIRED)
@@ -66,33 +69,57 @@ file(COPY "${SPORTS_AURORA_SOURCE_DIR}/CMakeLists.txt"
           "${SPORTS_AURORA_SOURCE_DIR}/include" "${SPORTS_AURORA_SOURCE_DIR}/lib"
      DESTINATION "${aurora_overlay}"
      PATTERN "aurora.cpp" EXCLUDE PATTERN "recording.cpp" EXCLUDE PATTERN "resources.hpp" EXCLUDE
-     PATTERN "gx/regs.cpp" EXCLUDE PATTERN "dolphin/gx/GXTransform.cpp" EXCLUDE)
+     PATTERN "gfx/frame.hpp" EXCLUDE PATTERN "webgpu/gpu.cpp" EXCLUDE
+     PATTERN "gx/gx.hpp" EXCLUDE PATTERN "gx/pipeline.hpp" EXCLUDE PATTERN "gx/pipeline.cpp" EXCLUDE
+     PATTERN "gx/command_processor.cpp" EXCLUDE
+     PATTERN "gfx/frame.cpp" EXCLUDE PATTERN "gfx/encoding.cpp" EXCLUDE PATTERN "gx/shader.cpp" EXCLUDE
+     PATTERN "gx/shader_info.cpp" EXCLUDE PATTERN "gx/regs.cpp" EXCLUDE PATTERN "dolphin/gx/GXTransform.cpp" EXCLUDE)
 
-function(sports_patch_aurora relpath patch_name)
+function(sports_patch_aurora relpath)
     get_filename_component(file "${relpath}" NAME)
-    set(patch "${CMAKE_CURRENT_LIST_DIR}/${patch_name}")
     set(original "${SPORTS_AURORA_SOURCE_DIR}/lib/${relpath}")
     set(scratch "${CMAKE_CURRENT_BINARY_DIR}/patch-input")
     file(MAKE_DIRECTORY "${scratch}")
     file(COPY_FILE "${original}" "${scratch}/${file}")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}" "${original}")
-    execute_process(
-        COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR}"
-            "${GIT_EXECUTABLE}" apply --no-index --whitespace=nowarn "${patch}"
-        WORKING_DIRECTORY "${scratch}"
-        RESULT_VARIABLE patch_result)
-    file(SHA256 "${original}" original_sha)
-    file(SHA256 "${scratch}/${file}" patched_sha)
-    if (NOT patch_result EQUAL 0 OR patched_sha STREQUAL original_sha)
-        message(FATAL_ERROR "Could not apply ${patch_name} to pinned Aurora.")
-    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${original}")
+    foreach(patch_name IN LISTS ARGN)
+        set(patch "${CMAKE_CURRENT_LIST_DIR}/${patch_name}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}")
+        file(SHA256 "${scratch}/${file}" original_sha)
+        execute_process(
+            COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR}"
+                "${GIT_EXECUTABLE}" apply --no-index --whitespace=nowarn "${patch}"
+            WORKING_DIRECTORY "${scratch}"
+            RESULT_VARIABLE patch_result)
+        file(SHA256 "${scratch}/${file}" patched_sha)
+        if (NOT patch_result EQUAL 0 OR patched_sha STREQUAL original_sha)
+            message(FATAL_ERROR "Could not apply ${patch_name} to pinned Aurora.")
+        endif()
+    endforeach()
     file(COPY_FILE "${scratch}/${file}" "${aurora_overlay}/lib/${relpath}" ONLY_IF_DIFFERENT)
 endfunction()
 
 sports_patch_aurora(aurora.cpp aurora-skip-present.patch)
-sports_patch_aurora(gfx/recording.cpp aurora-preserve-efb.patch)
+sports_patch_aurora(webgpu/gpu.cpp aurora-linux-egl.patch)
+configure_file(gx_word_textures.hpp "${aurora_overlay}/lib/gfx/gx_word_textures.hpp" COPYONLY)
+configure_file(gx_array_upload.hpp "${aurora_overlay}/lib/gfx/gx_array_upload.hpp" COPYONLY)
+configure_file(gx_vertex_input.hpp "${aurora_overlay}/lib/gfx/gx_vertex_input.hpp" COPYONLY)
+configure_file(gx_matrix_layout.hpp "${aurora_overlay}/lib/gx/gx_matrix_layout.hpp" COPYONLY)
+configure_file(gx_light_layout.hpp "${aurora_overlay}/lib/gx/gx_light_layout.hpp" COPYONLY)
+sports_patch_aurora(gx/gx.hpp aurora-matrix-layout.patch aurora-light-layout.patch)
+sports_patch_aurora(gfx/frame.cpp aurora-word-bindings.patch)
+sports_patch_aurora(gfx/encoding.cpp aurora-word-upload.patch)
+sports_patch_aurora(gx/shader.cpp aurora-word-shader.patch aurora-matrix-shader.patch aurora-light-shader.patch
+                    aurora-vertex-shader.patch)
+sports_patch_aurora(gx/command_processor.cpp aurora-draw-record.patch aurora-matrix-record.patch aurora-array-record.patch
+                    aurora-vertex-record.patch)
+sports_patch_aurora(gx/pipeline.hpp aurora-draw-offset.patch aurora-light-version.patch)
+sports_patch_aurora(gx/pipeline.cpp aurora-draw-bind.patch)
+sports_patch_aurora(gfx/recording.cpp aurora-preserve-efb.patch aurora-array-upload.patch aurora-vertex-upload.patch)
 sports_patch_aurora(gfx/resources.hpp aurora-storage-budget.patch)
-sports_patch_aurora(gx/regs.cpp aurora-viewport-bias.patch)
+sports_patch_aurora(gfx/frame.hpp aurora-staging-count.patch)
+sports_patch_aurora(gx/shader_info.cpp aurora-tev-components.patch aurora-matrix-uniform.patch aurora-light-uniform.patch)
+sports_patch_aurora(gx/regs.cpp aurora-viewport-bias.patch aurora-light-mask.patch)
 sports_patch_aurora(dolphin/gx/GXTransform.cpp aurora-gx-viewport-bias.patch)
 
 # Prebuilt Dawn's imported target can depend on Threads::Threads. Define it
@@ -135,10 +162,13 @@ if (probe_objects)
     # Native probe links can contain thousands of generated objects.
     set(CMAKE_NINJA_FORCE_RESPONSE_FILE ON)
     add_executable(startup-probe ${probe_objects} ${SPORTS_STARTUP_PROBE_SOURCES})
-    set_target_properties(startup-probe PROPERTIES LINKER_LANGUAGE CXX)
+    set_target_properties(startup-probe PROPERTIES LINKER_LANGUAGE CXX OUTPUT_NAME "${SPORTS_STARTUP_PROBE_OUTPUT_NAME}")
     target_compile_features(startup-probe PRIVATE cxx_std_20)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+        target_compile_definitions(startup-probe PRIVATE MKW_GUEST_FLAT_FIXED_PAGE_SIZE=1)
+    endif()
     target_include_directories(startup-probe PRIVATE
-        "${SPORTS_ROOT}/runtime" "${SPORTS_ROOT}/third_party/wiicompiled/runtime/include")
+        "${SPORTS_ROOT}/runtime" "${SPORTS_WIICOMPILED_INCLUDE_DIR}")
     target_link_libraries(startup-probe PRIVATE sports_aurora)
     target_link_options(startup-probe PRIVATE "LINKER:--gc-sections,-z,noexecstack")
 endif()

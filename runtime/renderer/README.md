@@ -1,10 +1,10 @@
-# Pinned Aurora graphics smoke (Linux)
+# Aurora graphics on Linux
 
 This opt-in project builds the Aurora checkout in [`deps.lock`](../../deps.lock).
 It needs a current C++ toolchain, CMake 3.28 or later, Ninja, X11 development
-files and a Vulkan driver that can present to X11. Mesa's software Vulkan
-driver works under Xvfb. No Wii Sports disc, assets, or translated code are
-used by the smoke.
+files and a driver that can present Vulkan or OpenGL ES 3.1 to X11.
+Mesa software drivers also work under Xvfb. The pixel tests run
+independently of any disc, assets or translated code.
 
 From the repository root, with Aurora at
 `third_party/wiicompiled/aurora-main` (or set `SPORTS_AURORA_SOURCE_DIR`):
@@ -15,29 +15,88 @@ cmake -S runtime/renderer -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build "$build" --target aurora-smoke --parallel
 SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
   timeout -k 2s 100s xvfb-run -a -s '-screen 0 800x600x24 -nolisten tcp' \
-  "$build/aurora-smoke" "$build/smoke-output"
+  ./play.sh check-graphics "$build/smoke-output"
 ```
 
-The fixture draws a red triangle in an unpresented host frame, then sends a raw BP
-display-copy trigger at the start of the next frame before drawing a green
-triangle. Both recordings finish offscreen. A third frame presents the
-retained XFB, which must still contain the red triangle. The X11 pixel
-check verifies both that host frame start preserves the EFB and that the
-window displays the copied XFB, not the later EFB. The capture is written
-to `smoke-output/aurora-smoke.png`. No game data is used.
+The test draws a blue left half and red right half of a triangle in two
+draws. The next frame copies the display buffer, then draws green. Both
+frames finish offscreen. The third presents the retained copy. The X11
+check looks for blue and red in the presented pixels. It detects lost
+framebuffer contents, the wrong display copy and stale per-draw offsets.
+The two draws translate different position matrix slots (7 and 5). Slot
+zero would put both off screen. The direct, indexed and lit variants must
+produce the same image. Indexed positions have a 15-byte stride and cross
+word and texture row boundaries. The lit variant uses signed 16-bit positions,
+packed colors, a 16-bit index spanning two words and nonconsecutive light
+slots. Its second draw changes which lights contribute. See
+`smoke-output/{direct,indexed,lit}/aurora-smoke.png`.
 
-The renderer applies five patches to a build-tree copy of the pinned Aurora
-source without changing the checkout. `aurora-preserve-efb.patch` preserves
-guest EFB contents across host frames. `aurora-skip-present.patch` submits
-GX work offscreen when the game draws another scene before VI presents.
-The pending XFB survives that submission, and the next scene gets fresh
-staging space. `aurora-storage-budget.patch` raises
-the per-frame index budget to 4 MiB for Bowling with audio and the GX
-storage budget to 128 MiB as headroom alongside per-slot
-`GX_AURORA_LOAD_ARRAYBASE` deduplication in `aurora_bridge.cpp`.
-`aurora-viewport-bias.patch` and `aurora-gx-viewport-bias.patch` align
-Aurora's viewport bias (`342.0f`) with the retail Wii SDK and Aurora's
-scissor bias so partial EFB saves/restores do not shift by 2 pixels.
+## Raspberry Pi graphics
+
+On a Pi 4 or Pi 5 the launcher uses OpenGL ES by default. The pinned Dawn Vulkan
+backend [requires device features](https://github.com/encounter/dawn/blob/1155e0ed531126f33a1279afa029349651ca1c93/src/dawn/native/vulkan/PhysicalDeviceVk.cpp#L231-L265)
+that the V3DV driver in [Mesa 25.0.7](https://archive.mesa3d.org/mesa-25.0.7.tar.xz)
+does not expose. See `src/broadcom/vulkan/v3dv_device.c` for the dynamic
+descriptor array indexing flags on both GPUs and the additional restriction
+on full 32-bit draw indices on Pi 4. The ES path uses
+`libEGL.so.1`. See [Mesa's V3D notes](https://docs.mesa3d.org/drivers/v3d.html).
+Check for hardware acceleration in the log. CPU drivers can pass a pixel
+test while running too slowly to play.
+
+Set `SPORTS_GPU=auto|gles|vulkan` to compare adapters. Other machines use
+`auto` by default. `SPORTS_EFB=native` fixes the guest framebuffer scale
+at one, the Pi 4 and 5 default. `SPORTS_EFB=auto` follows the display scale.
+The default presentation mode waits for vertical sync. `--uncapped` and
+`SPORTS_VSYNC=0` are useful when measuring throughput. Use
+`SPORTS_VSYNC=1` to force synchronization.
+
+## Changes applied at build time
+
+CMake patches a build-tree copy of the pinned checkout.
+
+- OpenGL ES can have no vertex-stage storage buffers. The word texture
+  patches use 2048-wide R32Uint textures for vertex bytes and indexed
+  arrays. Aligned words take a single fetch. Unaligned loads assemble
+  them from adjacent words. For 16-bit vertex components the generator
+  groups consecutive values so that a three-component position needs
+  two word reads when aligned to a halfword. The draw patches bind a second
+  dynamic uniform offset for per-draw data.
+- For OpenGL ES, records of up to 16 bytes use native `Uint8x4`
+  vertex inputs for matrix numbers and array indices. Pad the end of
+  each record to a word boundary while staging. A two-byte index can
+  cross an attribute boundary. Direct data still uses the word texture,
+  so the encoder copies the same published range to both resources.
+  Lines and points expand from two endpoints or a center vertex and
+  use the original unpadded texture path. The Vulkan path stays unchanged.
+- When staging indexed vertex arrays for OpenGL ES, convert aligned
+  16-bit components and 32-bit floats to host byte order once. Keep
+  colors, odd strides and already converted arrays on their existing
+  paths. A change in component width invalidates the cached range.
+- `MatrixLayout` keeps the shader and uniform writer in sync. For draws
+  with a single position matrix, upload the current position and normal
+  plus the fixed texture transforms used by the shader. Preserve separate
+  fixed texture references even when they point at a position slot. With
+  per-vertex matrix indices, retain all 20 shared slots and 10 normals.
+  Upload only the referenced post-transforms in both cases.
+- The light mask participates in the pipeline key. The uniform writer
+  packs only the lights referenced by the active color channels, alpha
+  channels and emboss transforms. The shader uses the same slot table
+  and preserves GX light order. Changes to a light's data still update
+  the uniforms without needing a new shader.
+- The bridge coalesces indexed array spans before submitting a FIFO
+  batch. The staging patches allocate three 73 MiB slots with 4 MiB
+  for indices and 16 MiB for storage in each. Bowling with sound can
+  exceed 2 MiB of indices.
+- The bridge filters repeated direct XF register writes. Matrix and
+  light memory, viewport and projection packets still pass through.
+  BP and CP writes invalidate shared registers. The filter sees the
+  same command order as the renderer, including display lists.
+- The EFB and presentation patches keep guest contents across host
+  frames, submit offscreen draws and retain the pending XFB. The
+  presentation worker timestamps completed swaps for the timing log.
+- The viewport patches align the bias with the retail SDK at 342.0.
+  The TEV patch tracks color and alpha separately when a stage reads
+  one component while overwriting the other.
 
 ### Local tool and dependency reuse
 
@@ -98,7 +157,7 @@ Add `--audio` to play guest DMA audio through the default SDL device. For
 desktop sound, make sure CMake reports a usable SDL backend such as ALSA
 or PipeWire; a build with only the disk and dummy drivers cannot play through
 speakers. See the [title playback check](../../docs/startup-probe.md#play-live-title-audio).
-Add `--keyboard` to use the [desktop Wii Remote controls](../../docs/startup-probe.md#use-desktop-controls).
+Add `--keyboard` to use the [desktop Wii Remote controls](../../docs/startup-probe.md#use-real-wii-remotes-and-desktop-controls).
 `--preview-title` is a diagnostic that uses the game's embedded framebuffer at
 the VI handoff. The standalone smoke does not compile, link, or run the game.
 Set `SPORTS_BUILD_AURORA_SMOKE=OFF` to configure the startup target without

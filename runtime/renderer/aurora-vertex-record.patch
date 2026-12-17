@@ -1,0 +1,41 @@
+--- a/command_processor.cpp
++++ b/command_processor.cpp
+@@ -505,6 +505,9 @@
+     const auto prevSampledIndTextures = cache.shaderInfo.sampledIndTextures;
+     populate_pipeline_config(cache.config, prim, fmt);
+     if (gfx::word_textures::enabled()) {
++      auto& stride = cache.config.shaderConfig.vtxStride;
++      if (gfx::word_textures::vertex_bytes(stride, lineMode))
++        stride = static_cast<u8>(sportscompiled::renderer::VertexByteStride(stride));
+       // A new VAT or stride can reinterpret a bound array without
+       // rebinding its address. Repack on a change of component width.
+       for (int i = GX_VA_POS; i <= GX_VA_TEX7; ++i) {
+@@ -573,7 +576,8 @@
+   uint32_t vtxStride = 0;
+   if (interpolate && vtxCount != 0) {
+     vertices = vertexData;
+-    vtxStride = vertRange.size / vtxCount;
++    // Interpolation reads the original command data, before any padding.
++    vtxStride = g_gxState.lastVtxSize;
+     usage = pn_mtx_usage(vertices, vtxCount, vtxStride);
+   }
+   if (!uniformValid) {
+@@ -716,7 +720,8 @@
+ 
+   // Push raw vertex data to buffer. Merged draws must remain contiguous with the previous range.
+   const auto vertexData = reader.take(totalVtxBytes);
+-  gfx::Range vertRange = gfx::push_verts(vertexData.data(), vertexData.size(), canMerge ? 0 : 4);
++  const auto vertRange = gfx::word_textures::stage_vertices(
++      vertexData.data(), vtxSize, vtxCount, canMerge ? 0 : 4, line_mode_for_prim(prim));
+ 
+   // Try to merge with previous draw call
+   if (canMerge) {
+@@ -996,7 +1001,7 @@
+     }
+     const u32 totalVtxBytes = vtxCount * vtxSize;
+     const auto vertexData = reader.take(totalVtxBytes);
+-    const gfx::Range vertRange = gfx::push_verts(vertexData.data(), vertexData.size(), 4);
++    const auto vertRange = gfx::word_textures::stage_vertices(vertexData.data(), vtxSize, vtxCount, 4, false);
+     if (indexCount != 0) {
+       push_gx_draw(prim, fmt, vtxCount, vertexData.data(), vertRange, idxRange, indexCount);
+     }

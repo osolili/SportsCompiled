@@ -1,0 +1,37 @@
+--- a/encoding.cpp
++++ b/encoding.cpp
+@@ -1,6 +1,7 @@
+ #include "encoding.hpp"
+ 
+ #include "frame.hpp"
++#include "gx_word_textures.hpp"
+ #include "depth_peek.hpp"
+ 
+ #include "clear.hpp"
+@@ -393,12 +394,23 @@
+   const webgpu::gpu_prof::Zone zone{cmd, "Staging copies"};
+   const auto& highWater = op.highWater;
+   auto& res = resources();
+-  copy_staging_buffer_range(cmd, frame, frame.copied.verts, highWater.verts, VertexStagingOffset, res.vertexBuffer);
++  if (word_textures::enabled()) {
++    const auto& staging = staging_buffer(frame.stagingBuffer);
++    // Small index records use the vertex buffer. Direct fields and line
++    // expansion can still need the raw bytes from the texture in the same
++    // pass. Mirror exactly the published range before advancing its cursor.
++    auto begin = frame.copied.verts;
++    copy_staging_buffer_range(cmd, frame, begin, highWater.verts, VertexStagingOffset, res.vertexBuffer);
++    word_textures::upload(cmd, staging, VertexStagingOffset, frame.copied.verts, highWater.verts, res.vertexWords);
++    word_textures::upload(cmd, staging, StorageStagingOffset, frame.copied.storage, highWater.storage, res.arrayWords);
++  } else {
++    copy_staging_buffer_range(cmd, frame, frame.copied.verts, highWater.verts, VertexStagingOffset, res.vertexBuffer);
++    copy_staging_buffer_range(cmd, frame, frame.copied.storage, highWater.storage, StorageStagingOffset,
++                              res.storageBuffer);
++  }
+   copy_staging_buffer_range(cmd, frame, frame.copied.uniforms, highWater.uniforms, UniformStagingOffset,
+                             res.uniformBuffer);
+   copy_staging_buffer_range(cmd, frame, frame.copied.indices, highWater.indices, IndexStagingOffset, res.indexBuffer);
+-  copy_staging_buffer_range(cmd, frame, frame.copied.storage, highWater.storage, StorageStagingOffset,
+-                            res.storageBuffer);
+ 
+   if constexpr (UseTextureBuffer) {
+     for (size_t i = frame.copied.textureUploadCount; i < op.textureUploads.size(); ++i) {

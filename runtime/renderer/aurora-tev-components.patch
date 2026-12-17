@@ -1,0 +1,24 @@
+--- a/shader_info.cpp
++++ b/shader_info.cpp
+@@ -284,13 +284,20 @@
+     color_arg_reg_info(stage.colorPass.b, stage, info);
+     color_arg_reg_info(stage.colorPass.c, stage, info);
+     color_arg_reg_info(stage.colorPass.d, stage, info);
+-    info.writesTevReg.set(stage.colorOp.outReg);
+ 
+     // Alpha pass
+     alpha_arg_reg_info(stage.alphaPass.a, stage, info);
+     alpha_arg_reg_info(stage.alphaPass.b, stage, info);
+     alpha_arg_reg_info(stage.alphaPass.c, stage, info);
+     alpha_arg_reg_info(stage.alphaPass.d, stage, info);
++    // Both passes read the previous stage. When their destinations differ,
++    // the first RGB write must preserve the register's incoming alpha just
++    // as the first alpha write below preserves the incoming RGB.
++    if (stage.colorOp.outReg != stage.alphaOp.outReg &&
++        !info.writesTevReg.test(stage.colorOp.outReg)) {
++      info.loadsTevReg.set(stage.colorOp.outReg);
++    }
++    info.writesTevReg.set(stage.colorOp.outReg);
+     if (!info.writesTevReg.test(stage.alphaOp.outReg)) {
+       // If we're writing alpha to a register that's not been
+       // written to in the shader, load from uniform buffer

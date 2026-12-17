@@ -1,0 +1,51 @@
+--- a/shader_info.cpp
++++ b/shader_info.cpp
+@@ -356,6 +356,7 @@
+     const auto& tcg = config.tcgs[i];
+     if (tcg.type >= GX_TG_BUMP0 && tcg.type <= GX_TG_BUMP7) {
+       info.sampledTexCoords.set(tcg.embossSrc);
++      info.lights.Include(1u << (tcg.type - GX_TG_BUMP0));
+       info.lightingEnabled = true;
+     }
+   }
+@@ -365,15 +366,15 @@
+     if (info.sampledColorChannels.test(i)) {
+       const auto& cc = config.colorChannels[i];
+       const auto& cca = config.colorChannels[i + GX_ALPHA0];
++      if (cc.lightingEnabled) info.lights.Include(cc.lightMask);
++      if (cca.lightingEnabled) info.lights.Include(cca.lightMask);
+       if (cc.lightingEnabled || cca.lightingEnabled) {
+         info.lightingEnabled = true;
+       }
+     }
+   }
+-  if (info.lightingEnabled) {
+-    // Lights + light state for all channels
+-    info.uniformSize += 16 + sizeof(Light) * GX::MaxLights;
+-  }
++  static_assert(GX::MaxLights == sportscompiled::renderer::LightLayout::slots);
++  info.uniformSize += sizeof(Light) * info.lights.Count();
+   for (int i = 0; i < info.sampledColorChannels.size(); ++i) {
+     if (info.sampledColorChannels.test(i)) {
+       const auto& cc = config.colorChannels[i];
+@@ -477,17 +478,9 @@
+       buf.append(g_gxState.colorRegs[i]);
+     }
+   }
+-  if (info.lightingEnabled) {
+-    // Lights
+-    static_assert(sizeof(g_gxState.lights) == 80 * GX::MaxLights);
+-    for (const auto& light : g_gxState.lights) {
+-      buf.append(prepare_shader_light(light));
+-    }
+-    // Light state for all channels
+-    for (int i = 0; i < 4; ++i) {
+-      buf.append<u32>(g_gxState.colorChannelState[i].lightMask.to_ulong());
+-    }
+-  }
++  info.lights.ForEach([&](unsigned slot) {
++    buf.append(prepare_shader_light(g_gxState.lights[slot]));
++  });
+   for (int i = 0; i < info.sampledColorChannels.size(); ++i) {
+     if (!info.sampledColorChannels.test(i)) {
+       continue;

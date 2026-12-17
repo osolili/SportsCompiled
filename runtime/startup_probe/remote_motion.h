@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 
 namespace sportscompiled::probe {
@@ -11,6 +12,20 @@ namespace sportscompiled::probe {
 using RemoteAccel = std::array<uint8_t, 3>;
 inline constexpr RemoteAccel kRestAccel{0x80, 0x80, 0x9A};
 inline constexpr unsigned kSwingFrames = 26;
+
+struct CameraPoint {
+    uint16_t x, y;
+};
+
+// Invert the game's KPAD transform for a mouse in the presentation
+// viewport (-1 to +1, right/down positive). The camera X axis runs left.
+// The sensor height changes both the origin and the usable camera radius.
+inline CameraPoint CameraForPointer(float x, float y, bool bar_above) {
+    const float height = bar_above ? 0.15f : -0.35f;
+    const float radius = 512.f * (0.75f - std::abs(height)) / 1.25f;
+    return {static_cast<uint16_t>(std::lround(511.5f - radius * x)),
+            static_cast<uint16_t>(std::lround(383.5f + 512.f * height + radius * y))};
+}
 
 constexpr RemoteAccel SwingAccel(unsigned frame) {
     // KPAD maps HID (X, Y, Z) to (-X, -Z, Y). Keep guest Z high

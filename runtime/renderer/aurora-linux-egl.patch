@@ -1,0 +1,66 @@
+--- a/gpu.cpp
++++ b/gpu.cpp
+@@ -30,6 +30,9 @@
+ #include "../dawn/TracyPlatform.hpp"
+ #ifndef __MINGW32__
+ #include <dawn/native/DawnNative.h>
++#include <dawn/native/OpenGLBackend.h>
++#include <dlfcn.h>
++#include <cstdlib>
+ #endif
+ #endif
+ 
+@@ -871,7 +874,23 @@
+     return false;
+   }
+   {
++    // Dawn looks for libEGL.so, which normally requires a development
++    // package. Use the Linux runtime soname and keep its entry point valid
++    // until the last GL resource is released.
++    dawn::native::opengl::RequestAdapterOptionsGetGLProc glProc;
++    glProc.getProc = nullptr;
++    if (backend == wgpu::BackendType::OpenGLES) {
++#if defined(__x86_64__)
++      // llvmpipe in Mesa 26.0.8 can crash reloading linked GLES programs.
++      // Only set a default for the current process, before EGL opens.
++      setenv("MESA_SHADER_CACHE_DISABLE", "true", 0);
++#endif
++      static void* egl = dlopen("libEGL.so.1", RTLD_NOW | RTLD_LOCAL);
++      if (egl) glProc.getProc = reinterpret_cast<decltype(glProc.getProc)>(dlsym(egl, "eglGetProcAddress"));
++      glProc.display = nullptr;
++    }
+     const wgpu::RequestAdapterOptions options{
++        .nextInChain = backend == wgpu::BackendType::OpenGLES && glProc.getProc ? &glProc : nullptr,
+         .featureLevel = wgpu::FeatureLevel::Compatibility,
+         .powerPreference = wgpu::PowerPreference::HighPerformance,
+         .backendType = backend,
+@@ -940,7 +959,7 @@
+     wgpu::Limits supportedLimits{};
+     g_adapter.GetLimits(&supportedLimits);
+     wgpu::CompatibilityModeLimits compatibilityModeLimits{wgpu::CompatibilityModeLimits::Init{
+-        .maxStorageBuffersInVertexStage = 2,
++        .maxStorageBuffersInVertexStage = backend == wgpu::BackendType::OpenGLES ? 0u : 2u,
+         .maxStorageBuffersInFragmentStage = 2,
+     }};
+     g_maxTextureDimension2D = supportedLimits.maxTextureDimension2D;
+@@ -962,6 +981,9 @@
+             supportedLimits.minStorageBufferOffsetAlignment < 16 ? 16 : supportedLimits.minStorageBufferOffsetAlignment,
+         .maxImmediateSize = sizeof(gx::DrawImmediateData),
+     };
++    if (backend == wgpu::BackendType::OpenGLES) {
++      Log.info("GX vertex fetch via R32Uint textures");
++    }
+     Log.info(
+         "Using limits:"
+         "\n  maxTextureDimension1D: {}"
+@@ -1059,7 +1081,9 @@
+         "use_spirv_reconvergence_mode",
+     };
+     wgpu::DawnTogglesDescriptor togglesDescriptor(wgpu::DawnTogglesDescriptor::Init{
+-        .nextInChain = &cacheDescriptor,
++        // Mesa's ES program binary reload can fail during XFB setup.
++        // Leave compiled shader caching to the GL driver on this backend.
++        .nextInChain = backend == wgpu::BackendType::OpenGLES ? nullptr : &cacheDescriptor,
+         .enabledToggleCount = enableToggles.size(),
+         .enabledToggles = enableToggles.data(),
+         .disabledToggleCount = disableToggles.size(),

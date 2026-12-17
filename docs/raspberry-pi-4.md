@@ -1,51 +1,111 @@
-# Raspberry Pi 4
+# Raspberry Pi 4 and 5
 
-The ARM64 build targets the Cortex-A72 in the Raspberry Pi 4 Model B. Use
-64-bit Raspberry Pi OS and a kernel with 4 KiB pages. On the Pi, `uname -m`
-should print `aarch64` and `getconf PAGESIZE` should print `4096`.
+The goal is to take the Pi to a friend's house, connect six real Wii Remotes and play three-on-three Tennis on the TV at 60 FPS. The same ARM64 archive targets both boards. It keeps the Pi 4's Cortex-A72 as the CPU baseline and supports the Pi 5's 16 KiB kernel pages. **Physical board testing is still open.** No emulated run establishes a Pi frame rate or verifies six simultaneous Bluetooth links.
+
+## Start with one to three remotes
+
+Follow [your first match on Raspberry Pi OS](pi-first-game.md) for the 64-bit desktop, a controller-free test, pairing and a three-person match against the computer. The first test is `./play.sh pi-test`. It plays a rotating match fullscreen with sound and saves the report described below. Use `./play.sh pi-test --half-rate` to check the lower graphics setting and `./play.sh pi-test --minutes 30` to repeat matches on a warm board.
+
+A 60 FPS sample requires Linux to identify a Pi, an ARM64 system, V3D graphics, a live audio driver and a completed 3v3 match. The test looks for 59–61 presentations and game updates per second, one update per presentation, a 95th percentile at or below 20 ms, no intervals over 50 ms and no audio queue gaps. The sustained label requires at least 30 full minutes with each minute meeting the speed and pacing thresholds. These are project targets. Check the picture, sound and swing timing on the TV as well.
+
+## Start from the private bundle
+
+On the TV, choose [1920 × 1080 at 60 Hz](https://www.raspberrypi.com/documentation/computers/configuration.html#configure-your-display) for the first test. An SDL desktop mode below 59 Hz rules out the full-rate target. The reported mode can come from a compositor. Check the TV's information panel as well.
+
+When the Pi provides [`vcgencmd get_throttled`](https://www.raspberrypi.com/documentation/computers/os.html#get_throttled), the benchmark reads it before and after play. In `pi_power`, `active_at_start` and `active_at_end` record current warnings. `new_since_start` shows only new history flags. A flag that was already set before launch cannot tell us whether the issue happened again. The two queries run outside the timed part of the test. A missing tool or unavailable firmware interface leaves the field out.
+
+Copy `sportscompiled-pi4.tar.gz` and `sportscompiled-pi4.tar.gz.sha256` from `work/pi4/` to your Pi. The bundle includes game data from your disc. Keep it private. In a 64-bit Raspberry Pi OS desktop session, use a terminal in the directory containing both files.
+
+```sh
+uname -m
+getconf PAGESIZE
+sha256sum -c sportscompiled-pi4.tar.gz.sha256
+tar -xzf sportscompiled-pi4.tar.gz
+cd sportscompiled-pi4
+sha256sum --quiet -c SHA256SUMS
+./play.sh check-graphics
+./play.sh check-audio
+./play.sh demo --rotate --fps
+```
+
+Expect `aarch64` and either `4096` or `16384`. The graphics check uses X11 or XWayland. It checks the colors of direct, indexed and lit draws without loading the disc. The sound check plays two quiet tones through the game's output stream. Expect the lower tone on the left and the higher one on the right. The demo runs a scripted 3v3 match with the normal scoring and motion code. Use `./play.sh test-tennis` for the original Single Game.
 
 ## Play Tennis with a Wii Remote
 
-Use the ARM64 graphical build in a Raspberry Pi OS desktop session with X11 or XWayland, Vulkan and SDL audio. From the unpacked Pi bundle, run the scripted match to check the game independently of pairing. The check plays a Single Game through to results and reports median and 95th-percentile on-court presentation intervals. Use those figures on a physical Pi to assess performance against the NTSC frame period of 16.68 ms.
+Power the IR bar, [pair the remotes](wii-remotes-linux.md) and use the following commands one at a time. Install the device rule once. Run the games as your desktop user.
 
 ```sh
-SDL_VIDEODRIVER=x11 ./sportscompiled --disc-dir disc --check-tennis-game --render --audio
+sudo sh scripts/setup-wiimotes.sh
+./play.sh check-remote
+./play.sh stock --sensor-bar below --fullscreen --nand-dir nand
 ```
 
-[Pair the remote and check its buttons, motion and sensor-bar pointer](wii-remotes-linux.md), then launch with `--render --audio --wiimote`.
+Use `--sensor-bar above` if the powered bar is above the screen. For two players add `--wiimote auto --wiimote auto`. The original game supports up to four channels. Boxing also needs a Nunchuk per player. Plug it in before running `./play.sh check-nunchuk` and use `./play.sh stock --nunchuk`.
+
+## Six people on the TV
+
+After pairing all six, use `./play.sh check-six > controllers.csv` to check the input streams. With a desktop session active, run the game from the same directory.
+
+```sh
+./play.sh party
+```
+
+1. Each person claims the highlighted place with A+B. Release the buttons and hold all six remotes still. Match the LEDs to the player numbers on screen.
+2. Player 1 chooses a single game or best of three or five with left and right. Press 1 for rotation, 2 for the FPS counter and A to start. Rotation moves front to middle, middle to back and back to front after every point. To practice first, press + and try a straight return, slice or topspin. B recalibrates your own grip. Player 1 presses + again to leave warm-up.
+3. The highlighted server presses A to toss, then swings. Everyone swings to hit the ball. Bring the remote back to the calibrated pose between swings. Six-player Tennis uses acceleration and buttons. Only the original game needs pointing at the bar for menus.
+4. Press + to pause or resume. If a remote drops out, reconnect, reclaim the vacant seat with A+B, release and hold still. Resume with +. At results press A to play again, or HOME to exit.
+
+For an optional warm-up, have Player 1 press + at match setup. Each numbered row shows the last swing and whether the remote is ready again. Press B on any remote to reset its starting grip. Release B, hold that remote still, then try another swing. Player 1 presses + again to go back.
+
+To skip the setup screen, use `./play.sh six --best-of 3 --rotate --fullscreen --fps`. The same installation can launch ordinary doubles again with `./play.sh stock`.
+
+## Measure performance
+
+After checking motion, run `./play.sh pi-test --players 3` to measure a real match against the computer. Use `--players 6` with the whole group. Choose the settings on the TV, finish a match and press HOME at results. The report records your actual setup and a `remote_inputs` entry per human player per completed match. You can play rematches with A. The unattended `--minutes` option applies only to scripted play.
+
+Each input entry counts new motion reports during active play. The longest gap records the match frame, how many times the game checked the remote and the slowest interval between those checks. A long gap across many quick polls means the game kept checking for motion data. A long gap in a single poll can also mean the game itself stalled. Pauses and menus break the measurement. Use `disconnected_players` to see who lost a connection. These are host reads, so they cannot measure radio latency or the delay before the TV shows a swing. Keep raw logs private.
+
+Look at `slowest_interval` if the ball stuttered. For 3v3, its `match`, `point` and `match_frame` identify where the slowdown occurred. Compare that frame with `gap_frame` in the same match. The two parts of the display interval are the time from the previous completed swap to submission of the new frame and the time from submission until its swap completed. Drawing can overlap the previous frame. Surface wait is part of rendering. Do not add those two measurements to the interval. The display and TV can introduce further delay.
+
+```sh
+./play.sh benchmark --sports six --rotate --fullscreen
+./play.sh benchmark --sports tennis bowling baseball golf boxing six --compare
+```
+
+The first command measures a rotating 3v3 game on the current display. The second compares full and alternate-frame rendering in the 640 × 480 window. Use `--runs 3` for repeat runs. Results are in `benchmarks/` in the bundle or `work/benchmarks/` in the checkout. Each run retains a log and contributes to `summary.json`.
+
+- Check the adapter name. A software renderer such as llvmpipe is a diagnostic fallback. For a Pi hardware result look for the V3D GPU, an active sound device and the expected display resolution. Record the display refresh rate and audio output separately.
+- The full-rate goal is one completed presentation per game update at 59.94 Hz. Look for a largest gap of one update, a median near 16.68 ms and no audio gaps. Also check the 95th percentile and worst stalls. The on-screen counter averages a second of active play. The logs use timestamps from the graphics worker after presenting, which cannot measure TV input lag.
+- Run once cold and again warm. The report includes the kernel, board, graphics driver, display and GX framebuffer sizes, memory usage, surface wait and audio counters. Use `--frame-stats` for periodic reports during live play.
+- If full rate is too slow, try `--half-rate` to draw every other frame while continuing to run physics, input and audio on each update. The measurements report these two rates independently.
+
+To check sustained performance, run a half hour of active 3v3 play in one process.
+
+```sh
+./play.sh benchmark --sports six --rotate --fullscreen --minutes 30
+```
+
+The demo rematches automatically and finishes the last match. Allow extra time for setup, replays and results. Add `--best-of 3` or `--best-of 5` for longer matches. Check the `minutes` array in `summary.json` for each full minute of active play. Compare FPS, game speed and stalls near the start and end. If Linux exposes a thermal sensor, the report includes its name, measurements about every ten seconds of elapsed time and the highest reading.
+
+The Pi 4 and 5 default to OpenGL ES and the original GX framebuffer size. The TV still gets a fullscreen image. Set `SPORTS_GPU=auto`, `gles` or `vulkan` to select a backend. Set `SPORTS_EFB=native` or `auto` to compare fixed and display-scaled rendering. See the [renderer notes](../runtime/renderer/README.md) for compatibility details. The cache location can be overridden with `SPORTS_AURORA_CACHE_DIR`.
 
 ## Run the first roll
 
-Copy the ARM64 executable and the complete extracted `disc/` directory from
-your own Wii Sports USA Revision 1 dump to the Pi. From the directory
-containing both, run the headless checkpoint.
+On Raspberry Pi OS Lite or over SSH, the static runners can check the disc and CPU path without a desktop. They skip graphics and sound.
 
 ```sh
-./startup-probe --disc-dir ./disc --check-bowling-roll
+./sportscompiled-headless --check-tennis-targets
+./sportscompiled-headless --disc-dir disc --check-bowling-roll
+./six-player-headless --disc-dir disc --check-six-player --rotate
 ```
 
-The scripted Wii Remote goes through the title, selects Bowling, and delivers
-the first ball. A passing run prints the number of pins knocked down and exits
-with status 0. This headless check works over SSH on Raspberry Pi OS Lite.
-
-For graphics, use the Aurora-linked executable in a desktop session with X11
-or XWayland, a Vulkan driver, and SDL audio. The initial window is 640 × 480.
-These flags run the same check with graphics and audio.
-
-```sh
-SDL_VIDEODRIVER=x11 ./startup-probe --disc-dir ./disc --check-bowling-roll --render --audio
-```
-
-The check reports a presented post-score frame and the median and 95th
-percentile intervals between observed lane frames. Compare the intervals on
-the physical Pi with the NTSC frame period of 16.68 ms. A software-rendered
-run under QEMU exercises a different GPU and cannot establish Pi frame rate.
-For manual play, use `--render --audio --keyboard` in place of the check.
-The renderer can use the SDL per-user directory after the executable is copied
-to another machine. Set `SPORTS_AURORA_CACHE_DIR` to use a specific writable
-directory.
+In a desktop session run `./play.sh test-bowling` to see the same first roll and pin count. The other scripted actions are `test-baseball`, `test-golf` and `test-boxing`.
 
 ## Build
+
+If both checkouts, the translation, the extracted disc and the ARM64 Aurora build are already configured, run `./scripts/build-games.sh --pi4`. The script builds both graphical and static games, the six-controller diagnostic, and the graphics tests when enabled. It writes a fresh private archive and checksum under `work/pi4/`. Existing saves in the transfer directory stay there and are excluded from the archive.
+
+On x86-64 the script expects the CMake build in `work/pi4/renderer` and uses a local `work/pi4/cxx-trixie` wrapper when present. Set `SPORTS_BUILD_DIR` and `CXX` for another configured build and toolchain. The wrapper must target AArch64 Linux, use the target sysroot and supply the compiler and linker search paths. Packaging requires GNU binutils for AArch64, gzip and patchelf. Use `SIX_PLAYER_DIR` to locate a companion checkout outside the default sibling directory. On a Pi the default build directory is `work/rspe01_01/renderer-build-aarch64`.
 
 First [generate the translation](port-plan.md#reproduce-the-local-translation)
 and [extract the disc](startup-probe.md#mount-a-local-disc) on the development
@@ -73,7 +133,9 @@ executable go in
 For graphics, [configure the Aurora build](../runtime/renderer/README.md)
 for ARM64, use its **linux-aarch64** Dawn archive, and use the same target
 C++ toolchain for the probe. A cross-build needs ARM64 libraries from the
-target OS, including X11 and ALSA development files. Keep this CMake build
+target OS, including X11 and the audio development packages `libpipewire-0.3-dev`,
+`libpulse-dev` and `libasound2-dev`. Check the SDL configuration summary for
+`pipewire(dynamic)`, `pulseaudio(dynamic)` and `alsa(dynamic)`. Keep this CMake build
 directory separate from the x86-64 renderer. On a Pi with the build tools
 and dependencies installed, build and run the graphical check as follows.
 
@@ -90,6 +152,8 @@ The translated executables and extracted disc contain game data. Keep them in
 the private checkout or on your own Pi.
 
 ## Emulation checks
+
+A separate QEMU `virt` boot ran the 16 KiB `6.18.65+rpt-rpi-2712` kernel with an ARM64 initramfs. It verified all six RAM mappings and their boundaries, ran the translation comparisons, reached the disc handoff without a disc and completed the first loop with the extract. This covers the kernel page size. The machine model has no Pi 5 peripherals.
 
 The controller integration test works in an isolated Linux guest with `hid-wiimote`, `uhid`, access to `/dev/uhid`, and access to the resulting hidraw nodes. From the project checkout, run the following with the ARM64 executable. The test creates each Nintendo product ID in turn, waits for the program to enable extended IR and continuous reports, then sends sample button, IR and accelerometer data through the kernel. Bluetooth radio pairing and the optics of the physical bar are exercised separately on hardware.
 

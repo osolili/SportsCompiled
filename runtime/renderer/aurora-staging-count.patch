@@ -1,0 +1,13 @@
+--- a/frame.hpp
++++ b/frame.hpp
+@@ -12,6 +12,9 @@
+ // the frame after next until then, stalling the game thread for most of its frame budget.
+ inline constexpr size_t FrameSlotCount = 3;
+-inline constexpr size_t StagingBufferCount = FrameSlotCount + 3;
++// SportsCompiled waits for the preceding display copy before scheduling
++// another one. Keep a mapped buffer per slot. Extra buffers for producers
++// running several frames ahead would cost 73 MiB apiece on the Pi.
++inline constexpr size_t StagingBufferCount = FrameSlotCount;
+ inline constexpr uint64_t StagingBufferSize = UniformBufferSize + VertexBufferSize + IndexBufferSize +
+                                               StorageBufferSize + (UseTextureBuffer ? TextureUploadSize : 0);
+ 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "hle/nunchuk.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -57,13 +59,16 @@ public:
     // before Open, on the IOS pump thread. No physical device or network is consulted.
     void EnableRemoteFixture(bool enabled = true, size_t remote_count = 1u) noexcept;
     size_t RemoteFixtureCount() const noexcept { return remote_enabled_ ? remote_count_ : 0u; }
+    void EnableNunchuk(size_t slot);
+    void SetNunchukTables(size_t slot, const Nunchuk::Tables& tables);
+    void SetNunchukSample(size_t slot, const Nunchuk::Sample& input);
     // WPAD core-button mask (A+B = 0x0C00). Request one input sample; if the
     // queue is full, the latest requested sample is retried by the IOS pump.
     void SetRemoteButtons(uint16_t buttons) { SetRemoteButtons(0u, buttons); }
     void SetRemoteButtons(size_t slot, uint16_t buttons);
     // Raw 1024x768 IR sensor center (neutral: 512,384), with no axis conversion.
     // Off-sensor centers are hidden; edge centers are clamped to keep both dots valid.
-    // Like buttons, request a sample on the IOS pump thread, but only in mode 0x33.
+    // Like buttons, request a sample on the IOS pump thread, but only in IR report modes.
     void SetRemotePointer(uint16_t center_x, uint16_t center_y, bool visible) {
         SetRemotePointer(0u, center_x, center_y, visible);
     }
@@ -77,7 +82,7 @@ public:
     void PushRemoteInputSample(size_t slot, uint16_t buttons, std::array<uint8_t, 3> accel,
                                std::span<const uint8_t> raw_ir12 = {});
     // Raw 8-bit accelerometer samples (0x80 = 0G, 0x9A = +1G). Requests a sample on
-    // the IOS pump thread in accelerometer report modes (0x31 or 0x33).
+    // the IOS pump thread in accelerometer report modes.
     void SetRemoteAccel(uint8_t x, uint8_t y, uint8_t z) { SetRemoteAccel(0u, x, y, z); }
     void SetRemoteAccel(size_t slot, uint8_t x, uint8_t y, uint8_t z);
     static std::array<uint8_t, 0x461> RemoteDeviceInfo(size_t remote_count = 1u) noexcept; // Raw BT.DINF value
@@ -137,6 +142,7 @@ private:
         std::array<uint8_t, 12> raw_ir{
             0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu,
             0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu};
+        Nunchuk::Sample extension = Nunchuk::kRest;
         bool has_raw_ir = false;
     };
 
@@ -152,6 +158,8 @@ private:
             0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu};
         std::array<uint8_t, 3> accel{0x80u, 0x80u, 0x9Au};
         uint16_t handle = 0x000Bu;
+        Nunchuk extension;
+        bool read_extension = false;
         uint16_t read_address = 0;
         uint16_t read_remaining = 0;
         uint16_t buttons = 0;
@@ -178,6 +186,7 @@ private:
     void ResetRemoteLink(RemoteState& remote);
     void PumpRemote();
     void PumpRemoteReports(RemoteState& remote);
+    bool SendInputReport(RemoteState& remote, const RemoteInputSample& sample);
     void ReceiveRemoteAcl(std::span<const uint8_t> packet);
     void ReceiveRemoteSignal(RemoteState& remote, std::span<const uint8_t> frame);
     void ReceiveRemoteReport(RemoteState& remote, RemoteChannel& channel,

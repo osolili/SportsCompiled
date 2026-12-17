@@ -117,21 +117,23 @@ the SDL stream at the title, not during gameplay.
 The [scripted match, serve, point, and full-game checks](startup-probe.md#check-a-scripted-tennis-match-serve-point-and-game)
 start a Single Game, verify a motion-driven human serve through the
 retail racket/ball collision path, verify a completed point, and finish
-the Single Game (`3-0`) into the retail results screen (`phase 12`), with
+the Single Game into the retail results screen (`phase 12`), with
 SDL disk-driver audio verified through the rendered match.
 X11 desktop input (`--render --audio --keyboard` with the dummy audio
 driver) has also been verified through one-player setup, a serve, and
 a completed point.
 
-The Aurora build also accepts LAN smartphone input via `--dsu [HOST[:PORT]]`
-(Cemuhook DSU `v1001` UDP client, compatible with `WiiMoteDSU`). Unit tests
-and loopback UDP handshake checks verify DSU button, pointer, and
-accelerometer translation; live physical phone Wi-Fi pairing and physical
-speaker output during gameplay still require manual hardware testing.
-
 ## Raspberry Pi 4
 
-The [ARM64 port](raspberry-pi-4.md) targets the Pi 4 with 64-bit Raspberry
-Pi OS. The hardware milestone is a scored Bowling roll at 640 × 480 using
-the Pi's Vulkan driver, with audio and measured frame intervals. A TV setup
-with phone controllers on local Wi-Fi remains a stretch goal.
+The [ARM64 port](raspberry-pi-4.md) targets 64-bit Raspberry Pi OS with a
+physical Wii Remote, Bluetooth and a powered IR bar. Use `./play.sh benchmark`
+to compare all five sports and six-player Tennis at 640 × 480 with sound.
+Measure fullscreen play separately. The target is a new image for every
+game update at 59.94 Hz. Validate this on a real TV with six physical
+remotes, including a disconnect, a rematch and a return to ordinary doubles.
+
+Keep the [stock Tennis checks](startup-probe.md#verify-native-tennis-ball-selection)
+as a baseline. The port compares the editable C++ movement, ball selection,
+prediction and shot velocity with the translation. The companion build adds
+two player objects and six input slots through the separate mod interface.
+See the [roadmap](roadmap.md) for hardware and gameplay milestones.

@@ -1,0 +1,23 @@
+--- a/recording.cpp
++++ b/recording.cpp
+@@ -1,4 +1,5 @@
+ #include "recording.hpp"
++#include "gx_word_textures.hpp"
+ 
+ #include "encoding.hpp"
+ #include "color_peek.hpp"
+@@ -1326,6 +1327,14 @@
+   return push(current_frame_packet().storage, data, length, resources().limits.minStorageBufferOffsetAlignment);
+ }
+ 
++Range word_textures::stage_array(const uint8_t* data, size_t length, uint8_t width) {
++  if (!check_recording("stage_array")) return {};
++  auto& storage = current_frame_packet().storage;
++  const auto range = map(storage, length, resources().limits.minStorageBufferOffsetAlignment);
++  sportscompiled::renderer::SwapComponents(storage.data() + range.offset, data, length, width);
++  return range;
++}
++
+ Range push_texture_data(const uint8_t* data, u32 bytesPerRow, u32 rowsPerImage) {
+   // For CopyBufferToTexture, we need an alignment of 256 per row (see Dawn kTextureBytesPerRowAlignment)
+   const auto copyBytesPerRow = AURORA_ALIGN(bytesPerRow, 256);

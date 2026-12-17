@@ -31,8 +31,9 @@ class Fixture {
 public:
     BtHciDevice dev;
 
-    explicit Fixture(bool enabled = true, size_t remote_count = 1u) {
+    explicit Fixture(bool enabled = true, size_t remote_count = 1u, bool nunchuk = false) {
         dev.EnableRemoteFixture(enabled, remote_count);
+        if (nunchuk) dev.EnableNunchuk(0);
         dev.Open();
     }
 
@@ -414,6 +415,63 @@ void TestPairSetupAndInput() {
     assert(bt.Data(0x61) == IrReport()); // reset discards the previous pointer and accel
 }
 
+void TestNunchuk() {
+    Fixture bt(true, 1, true);
+    bt.AddrHci(0x0C0D, {0});
+    assert(bt.Event(0x15).size() == 23);
+    bt.Complete(0x0C0D, {0, 1, 0, 1, 0});
+    AcceptRemoteConnection(bt);
+    ConfigureRemoteChannels(bt);
+    bt.SendAcl(0x41, {0xA2, 0x15, 0});
+    bt.Credits();
+    assert((bt.Data(0x61) == Bytes{0xA1, 0x20, 0, 0, 2, 0, 0, 0xC0}));
+    assert((bt.Data(0x61) == Bytes{0xA1, 0x30, 0, 0}));
+    bt.SendAcl(0x41, {0xA2, 0x17, 4, 0xA4, 0, 0xFA, 0, 6});
+    bt.Credits();
+    const auto id = bt.Data(0x61);
+    assert(id.size() == 23 && id[4] == 0x50 && id[6] == 0xFA);
+    assert((Bytes(id.begin() + 7, id.begin() + 13) == Bytes{0, 0, 0xA4, 0x20, 0, 0}));
+
+    const Nunchuk::Tables tables{9, 7, 4, 2, 0, 3, 5, 1, 33, 71, 12, 154, 19, 50, 122, 63};
+    bt.dev.SetNunchukTables(0, tables);
+    ConfigureInputReport(bt, 0x16, {4, 0xA4, 0, 0xF0, 1, 0xAA});
+    bt.SendAcl(0x41, {0xA2, 0x17, 4, 0xA4, 0, 0x20, 0, 32});
+    bt.Credits();
+    for (unsigned address : {0x20, 0x30}) {
+        auto response = bt.Data(0x61);
+        assert(response.size() == 23 && response[4] == 0xF0 && response[6] == address);
+        for (unsigned i = 0; i < 16; ++i) {
+            auto& value = response[7 + i];
+            value = (value ^ tables[8 + i % 8]) + tables[i % 8];
+        }
+        assert((Bytes(response.begin() + 7, response.begin() + 21) ==
+                Bytes{128, 128, 128, 0, 154, 154, 154, 0, 226, 30, 128, 226, 30, 128}));
+        uint8_t checksum = 0x55;
+        for (unsigned i = 7; i < 21; ++i) checksum += response[i];
+        assert(response[21] == checksum && response[22] == static_cast<uint8_t>(checksum + 0x55));
+    }
+    ConfigureInputReport(bt, 0x16, {4, 0xA4, 0, 0xF0, 1, 0x55});
+    ConfigureInputReport(bt, 0x13, {0x06});
+    ConfigureInputReport(bt, 0x12, {0x06, 0x37});
+    assert(bt.Data(0x61).size() == 23);
+    // Back-to-back reports must preserve both hands and the IR pair.
+    const auto ir = BtHciDevice::EncodePointerIr(512, 384, true);
+    for (uint8_t x : {106, 141}) {
+        bt.dev.SetNunchukSample(0, {128, 128, x, 154, 128, 0});
+        bt.dev.PushRemoteInputSample(0, 0, {x, 154, 128}, ir);
+    }
+    for (uint8_t x : {106, 141}) {
+        assert((bt.Data(0x61) == Bytes{0xA1, 0x37, 0, 0, x, 154, 128, 0xD0, 0x80, 0x56, 0x30, 0x80,
+                                      255, 255, 255, 255, 255, 128, 128, x, 154, 128, 0}));
+    }
+    assert(bt.Poll(kIn).empty());
+    ConfigureInputReport(bt, 0x12, {0x06, 0x35});
+    auto motion = bt.Data(0x61);
+    assert(motion.size() == 23 && motion[1] == 0x35 && motion[4] == 141 && motion[9] == 141);
+    ConfigureInputReport(bt, 0x12, {0x06, 0x32});
+    assert((bt.Data(0x61) == Bytes{0xA1, 0x32, 0, 0, 128, 128, 141, 154, 128, 0, 0, 0}));
+}
+
 void TestPairingWithPinAndUnknownChannel() {
     Fixture bt;
     bt.AddrHci(0x0C12, {0});
@@ -531,6 +589,7 @@ void TestMultiRemotePairingAndReports() {
 int main() {
     TestOptInAndSysconf();
     TestPairSetupAndInput();
+    TestNunchuk();
     TestPairingWithPinAndUnknownChannel();
     TestMultiRemotePairingAndReports();
 }

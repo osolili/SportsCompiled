@@ -1,0 +1,18 @@
+--- a/command_processor.cpp
++++ b/command_processor.cpp
+@@ -1,6 +1,7 @@
+ #include "command_processor.hpp"
+ 
+ #include "../gfx/recording.hpp"
++#include "../gfx/gx_word_textures.hpp"
+ #include "../internal.hpp"
+ #include "dolphin/gd/GDGeometry.h"
+ #include "dolphin/gx/GXAurora.h"
+@@ -632,6 +633,7 @@
+       .uniformRange = cache.uniformRange,
+       .interpUniformBase = cache.interpUniformBase,
+       .immediateData = immediates,
++      .immediateUniformOffset = gfx::word_textures::enabled() ? gfx::push_uniform(immediates).offset : UINT32_MAX,
+       .vtxCount = vtxCount,
+       .indexCount = numIndices,
+       .instanceCount = instanceCount,
