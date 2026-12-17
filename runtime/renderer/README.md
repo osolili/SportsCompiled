@@ -44,7 +44,9 @@ Check for hardware acceleration in the log. CPU drivers can pass a pixel
 test while running too slowly to play.
 
 Set `SPORTS_GPU=auto|gles|vulkan` to compare adapters. Other machines use
-`auto` by default. `SPORTS_EFB=native` fixes the guest framebuffer scale
+`auto` by default. Aurora stores Vulkan and OpenGL ES pipeline descriptions
+in separate cache files because the two backends use different vertex layouts.
+`SPORTS_EFB=native` fixes the guest framebuffer scale
 at one, the Pi 4 and 5 default. `SPORTS_EFB=auto` follows the display scale.
 The default presentation mode waits for vertical sync. `--uncapped` and
 `SPORTS_VSYNC=0` are useful when measuring throughput. Use

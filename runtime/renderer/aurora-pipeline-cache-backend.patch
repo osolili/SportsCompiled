@@ -1,0 +1,45 @@
+--- a/pipeline_cache.cpp
++++ b/pipeline_cache.cpp
+@@ -42,7 +42,6 @@
+ static Module Log("aurora::gfx::pipeline_cache");
+ 
+ constexpr int PipelineCacheSchema = 1;
+-constexpr const char* InitialPipelineCacheName = "initial_pipeline_cache.db";
+ constexpr const char* SdlVfsName = "aurora_pipeline_cache_sdl_vfs";
+ 
+ using NewPipelineCallback = std::function<CompiledPipeline()>;
+@@ -613,16 +612,23 @@
+ 
+ static bool write_pipeline_cache_record(const PipelineCacheWrite& write);
+ 
++static std::string pipeline_cache_name(bool seed) {
++  // Only replay pipeline configurations with the active backend's vertex layout.
++  const auto backend = webgpu::g_backendType == wgpu::BackendType::OpenGLES ? "gles" : "vulkan";
++  return fmt::format("{}pipeline_cache-{}.db", seed ? "initial_" : "", backend);
++}
++
+ static std::string pipeline_cache_seed_path() {
++  const auto name = pipeline_cache_name(true);
+   if (g_config.resourcesPath == nullptr || g_config.resourcesPath[0] == '\0') {
+-    return InitialPipelineCacheName;
++    return name;
+   }
+ 
+   std::string path{g_config.resourcesPath};
+   if (path.back() != '/' && path.back() != '\\') {
+     path += '/';
+   }
+-  path += InitialPipelineCacheName;
++  path += name;
+   return path;
+ }
+ 
+@@ -767,7 +773,7 @@
+     return true;
+   }
+ 
+-  const auto path = io::fs_path_to_string(io::fs_path_from_string(g_config.cachePath) / "pipeline_cache.db");
++  const auto path = io::fs_path_to_string(io::fs_path_from_string(g_config.cachePath) / pipeline_cache_name(false));
+   auto ret = sqlite3_open(path.c_str(), &g_pipelineCacheDb);
+   if (ret != SQLITE_OK) {
+     Log.error("Failed to open pipeline cache database: {}", sqlite3_errmsg(g_pipelineCacheDb));

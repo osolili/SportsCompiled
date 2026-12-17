@@ -69,6 +69,7 @@ file(COPY "${SPORTS_AURORA_SOURCE_DIR}/CMakeLists.txt"
           "${SPORTS_AURORA_SOURCE_DIR}/include" "${SPORTS_AURORA_SOURCE_DIR}/lib"
      DESTINATION "${aurora_overlay}"
      PATTERN "aurora.cpp" EXCLUDE PATTERN "recording.cpp" EXCLUDE PATTERN "resources.hpp" EXCLUDE
+     PATTERN "gfx/pipeline_cache.cpp" EXCLUDE
      PATTERN "gfx/frame.hpp" EXCLUDE PATTERN "webgpu/gpu.cpp" EXCLUDE
      PATTERN "gx/gx.hpp" EXCLUDE PATTERN "gx/pipeline.hpp" EXCLUDE PATTERN "gx/pipeline.cpp" EXCLUDE
      PATTERN "gx/command_processor.cpp" EXCLUDE
@@ -101,6 +102,7 @@ endfunction()
 
 sports_patch_aurora(aurora.cpp aurora-skip-present.patch)
 sports_patch_aurora(webgpu/gpu.cpp aurora-linux-egl.patch)
+sports_patch_aurora(gfx/pipeline_cache.cpp aurora-pipeline-cache-backend.patch)
 configure_file(gx_word_textures.hpp "${aurora_overlay}/lib/gfx/gx_word_textures.hpp" COPYONLY)
 configure_file(gx_array_upload.hpp "${aurora_overlay}/lib/gfx/gx_array_upload.hpp" COPYONLY)
 configure_file(gx_vertex_input.hpp "${aurora_overlay}/lib/gfx/gx_vertex_input.hpp" COPYONLY)
