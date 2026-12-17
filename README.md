@@ -8,7 +8,7 @@ Supply your own disc dump. Keep Nintendo code, extracted assets, binaries and th
 
 For a first test, use [Raspberry Pi OS with three Wii Remotes](docs/pi-first-game.md). The [Raspberry Pi 4 and 5 guide](docs/raspberry-pi-4.md) covers the ARM64 bundle, graphics checks, TV setup and frame timing. The [Wii Remote guide](docs/wii-remotes-linux.md) covers Bluetooth pairing, device permissions, IR and Nunchuk checks.
 
-The [December 2027 goal](docs/roadmap.md) covers finishing the port and supporting a separate six-player Tennis mode while keeping doubles playable.
+The [Raspberry Pi roadmap](docs/roadmap.md) lists the hardware and gameplay checks for all five sports and the separate six-player Tennis mode.
 
 For a 64-bit Ubuntu laptop connected to a TV, follow the [stock Ubuntu setup](docs/startup-probe.md#play-stock-on-an-ubuntu-tv). It covers the local build, HDMI output and Wii Remote checks. See [STATUS.md](STATUS.md) for tested milestones.
 

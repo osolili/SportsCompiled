@@ -1,6 +1,6 @@
 # Your first 3v3 match on Raspberry Pi OS
 
-Use the Pi 4 or Pi 5, a TV or monitor and a keyboard. Three Wii Remotes let you play on Red against three computer players. One person can check all three remotes. The 3v3 game uses motion and buttons, so you can leave the IR bar at your friend's house for this test. The original game's pointer needs a powered IR bar.
+Use the Pi 4 or Pi 5, a TV or monitor and a keyboard. Three Wii Remotes let you play on Red against three computer players. One person can check all three remotes. The 3v3 game uses motion and buttons, so the IR bar is optional for this test. The original game's pointer needs a powered IR bar.
 
 ## 1. Start with just the Pi
 

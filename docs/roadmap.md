@@ -1,15 +1,17 @@
-# December 2027 goal
+# Raspberry Pi roadmap
 
-Bring a Raspberry Pi to a friend's house, plug it into the TV, connect six Wii Remotes and play three-on-three Tennis at **60 displayed FPS** with sound. Run ordinary doubles and all five sports on the same 64-bit Raspberry Pi OS installation with a powered IR bar. Start with a Pi 4. Keep the rules for the extra players editable in C++ across fresh translations of the local USA Revision 1 extract.
+The target is three-on-three Tennis on a Raspberry Pi 4 with six Wii Remotes, TV audio and **60 displayed FPS**. The same 64-bit Raspberry Pi OS installation should run all five sports, including ordinary doubles, with a powered IR bar. The six-player rules should stay editable in C++ across fresh translations of the local USA Revision 1 extract.
 
-These are planning targets. [Status](../STATUS.md) records what has actually passed.
+## Milestones
 
-| Target | SportsCompiled | WiiSportsSixPlayerTennis |
+[Status](../STATUS.md) records completed tests and measurements.
+
+| Milestone | SportsCompiled | WiiSportsSixPlayerTennis |
 | --- | --- | --- |
-| March 2027 | Get a Pi 4 baseline for all five sports. Confirm hardware graphics and audio output, then compare drawing every frame and every other frame. | Run a complete six-player demo on the same Pi. Check that the middle players stay visible in both orientations and that each position can return a shot. |
-| June 2027 | Reduce the largest measured costs. Verify real pairing, IR menus, motion with the camera off the bar and Boxing with a Nunchuk. | Test six real remotes on the same radio. Verify simultaneous swings, a lost connection, reclaiming the missing seat and resuming the same point. |
-| September 2027 | Play each sport through results, save, reopen and play again. Measure performance after the board has been under load for 30 minutes. | Finish a rotating best-of-five with six people. Check serving, changes of end, handoffs, lobs, results and rematches. Compare frame timing against doubles. |
-| December 2027 | Repeat on a fresh Pi installation from the player's own dump. Record reproducible steps, measurements and limitations. | Have six people start a match from the TV, return shots at all three depths on both teams and launch ordinary doubles again. |
+| 1. Pi 4 baseline | Measure all five sports on a Pi 4. Confirm hardware graphics and audio output, then compare drawing every frame and every other frame. | Run a complete six-player demo on the same Pi. Check that the middle players stay visible in both orientations and that each position can return a shot. |
+| 2. Performance and input | Optimize the largest measured bottlenecks. Verify pairing, IR menu navigation, motion when the bar is out of view and Boxing with a Nunchuk. | Test six physical remotes on one Bluetooth radio. Check simultaneous swings, then disconnect one remote, reclaim its seat and resume the same point. |
+| 3. Sustained play | Play each sport through results, save, reopen and play again. Measure performance after the board has been under load for 30 minutes. | Finish a rotating best-of-five with six people. Check serving, changes of end, handoffs, lobs, results and rematches. Compare frame timing against doubles. |
+| 4. Fresh installation | Repeat the tests on a fresh Pi installation using the player's own dump. Document the steps, measurements and limitations. | Start a six-person match from the TV, return shots at all three depths on both teams and launch ordinary doubles again. |
 
 ## What counts as playable
 

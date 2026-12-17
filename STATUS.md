@@ -2,7 +2,7 @@
 
 ## Next goals
 
-See the [December 2027 roadmap](docs/roadmap.md). Measure frame times on the physical Pi 4, verify Wii Remote buttons, motion and sensor-bar pointing in play, and keep recovering Tennis decisions as editable C++ for the six-player mod.
+Measure frame times on a physical Pi 4, verify Wii Remote buttons, motion and sensor-bar pointing in play, and keep recovering Tennis decisions as editable C++ for the six-player mod. See the [Raspberry Pi roadmap](docs/roadmap.md) for the full sequence of tests.
 
 ## 2026-12-17
 

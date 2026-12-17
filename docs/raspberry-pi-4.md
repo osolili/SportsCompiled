@@ -1,6 +1,6 @@
 # Raspberry Pi 4 and 5
 
-The goal is to take the Pi to a friend's house, connect six real Wii Remotes and play three-on-three Tennis on the TV at 60 FPS. The same ARM64 archive targets both boards. It keeps the Pi 4's Cortex-A72 as the CPU baseline and supports the Pi 5's 16 KiB kernel pages. **Physical board testing is still open.** No emulated run establishes a Pi frame rate or verifies six simultaneous Bluetooth links.
+The same ARM64 archive targets both boards. It keeps the Pi 4's Cortex-A72 as the CPU baseline and supports the Pi 5's 16 KiB kernel pages. The [roadmap](roadmap.md) targets 60 displayed FPS for three-on-three Tennis with TV audio and six Wii Remotes. **Frame rate and six simultaneous Bluetooth connections still need testing on a physical Pi.**
 
 ## Start with one to three remotes
 
